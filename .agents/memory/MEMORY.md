@@ -1,0 +1,1 @@
+- [KitchenMart dispatcher calendar](kitchenmart-calendar.md) — color/slot conventions for the rep availability mockup, precedes real Graph/HubSpot build.
