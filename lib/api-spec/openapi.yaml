@@ -10,6 +10,12 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: reps
+    description: Field sales rep directory
+  - name: schedule
+    description: Real-time rep availability, sourced from Microsoft Graph (Outlook)
+  - name: hubspot
+    description: HubSpot contact/deal lookups for booking a homeowner appointment
 paths:
   /healthz:
     get:
@@ -24,6 +30,198 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /reps:
+    get:
+      operationId: listReps
+      tags: [reps]
+      summary: List field sales reps
+      responses:
+        "200":
+          description: List of reps
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Rep"
+  /schedule:
+    get:
+      operationId: getSchedule
+      tags: [schedule]
+      summary: Get rep availability for a date range
+      description: >
+        Reads real Outlook calendar data for the requested reps via Microsoft
+        Graph and returns a 30-minute-resolution slot grid. Free business-hour
+        slots come back as status "open"; slots with a calendar event come
+        back with that event's KitchenMart status, title, and identifiers.
+      parameters:
+        - name: repIds
+          in: query
+          required: true
+          description: Comma-separated rep ids
+          schema:
+            type: string
+        - name: start
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: end
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: timeZone
+          in: query
+          required: false
+          description: IANA timezone name, defaults to America/New_York
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Slot grid for the requested reps and range
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduleResponse"
+        "502":
+          description: Microsoft Graph returned an error (e.g. missing calendar permissions)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /events:
+    post:
+      operationId: createEvent
+      tags: [schedule]
+      summary: Book an appointment on a rep's Outlook calendar
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EventInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduleItem"
+        "502":
+          description: Microsoft Graph returned an error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /events/{eventId}:
+    patch:
+      operationId: updateEvent
+      tags: [schedule]
+      summary: Update or reassign an existing booking
+      description: >
+        `eventId` is the opaque token returned as `eventId` on a
+        ScheduleItem — it encodes both the current owning rep and the
+        underlying Microsoft Graph event id.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EventUpdate"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduleItem"
+        "502":
+          description: Microsoft Graph returned an error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      operationId: deleteEvent
+      tags: [schedule]
+      summary: Cancel a booking and free the slot
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Deleted
+        "502":
+          description: Microsoft Graph returned an error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /hubspot/contacts:
+    get:
+      operationId: searchHubspotContacts
+      tags: [hubspot]
+      summary: Search HubSpot contacts by name, phone, or email
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+      responses:
+        "200":
+          description: Matching contacts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/HubspotContact"
+        "502":
+          description: HubSpot returned an error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /hubspot/contacts/{contactId}/deals:
+    get:
+      operationId: listHubspotContactDeals
+      tags: [hubspot]
+      summary: List deals associated with a HubSpot contact
+      parameters:
+        - name: contactId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Associated deals
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/HubspotDeal"
+        "502":
+          description: HubSpot returned an error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   schemas:
     HealthStatus:
@@ -33,4 +231,165 @@ components:
           type: string
       required:
         - status
-
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    Rep:
+      type: object
+      required: [id, name, email, territory, zipPrefix]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        email:
+          type: string
+        territory:
+          type: string
+        zipPrefix:
+          type: string
+    SlotStatus:
+      type: string
+      description: KitchenMart-specific appointment status (never "empty" — that's the client's absence-of-data state)
+      enum:
+        - open
+        - initialAppt
+        - booked
+        - dayOff
+        - closed
+        - holiday
+        - canceled
+        - showroom
+        - atVendor
+    ScheduleItem:
+      type: object
+      required: [repId, start, end, status]
+      properties:
+        eventId:
+          type: ["string", "null"]
+          description: Microsoft Graph event id, null for open (unbooked) slots
+        repId:
+          type: integer
+        status:
+          $ref: "#/components/schemas/SlotStatus"
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        title:
+          type: ["string", "null"]
+        location:
+          type: ["string", "null"]
+        notes:
+          type: ["string", "null"]
+        attendees:
+          type: array
+          items:
+            type: string
+        hubspotContactId:
+          type: ["string", "null"]
+        hubspotDealId:
+          type: ["string", "null"]
+    ScheduleResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduleItem"
+    EventInput:
+      type: object
+      required: [repId, title, start, end, status]
+      properties:
+        repId:
+          type: integer
+        title:
+          type: string
+          minLength: 1
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        status:
+          $ref: "#/components/schemas/SlotStatus"
+        location:
+          type: string
+        notes:
+          type: string
+        attendeeEmails:
+          type: array
+          items:
+            type: string
+        notify:
+          type: boolean
+          description: Send = true (Graph emails attendees), Save = false (placeholder hold, no invites sent)
+        hubspotContactId:
+          type: string
+        hubspotDealId:
+          type: string
+    EventUpdate:
+      type: object
+      required: [repId, title, start, end, status]
+      properties:
+        repId:
+          type: integer
+          description: Target rep — if different from the query repId, the event is moved to this rep's calendar
+        title:
+          type: string
+          minLength: 1
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        status:
+          $ref: "#/components/schemas/SlotStatus"
+        location:
+          type: string
+        notes:
+          type: string
+        attendeeEmails:
+          type: array
+          items:
+            type: string
+        notify:
+          type: boolean
+        hubspotContactId:
+          type: string
+        hubspotDealId:
+          type: string
+    HubspotContact:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        email:
+          type: ["string", "null"]
+        phone:
+          type: ["string", "null"]
+        zip:
+          type: ["string", "null"]
+    HubspotDeal:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        stage:
+          type: ["string", "null"]
+        amount:
+          type: ["string", "null"]

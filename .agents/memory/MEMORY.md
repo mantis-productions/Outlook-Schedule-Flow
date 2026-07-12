@@ -1,1 +1,2 @@
-- [KitchenMart dispatcher calendar](kitchenmart-calendar.md) — color/slot conventions for the rep availability mockup, precedes real Graph/HubSpot build.
+- [KitchenMart dispatcher calendar](kitchenmart-calendar.md) — color/slot conventions plus durable lessons from wiring it to real Outlook/HubSpot data.
+- [Orval/OpenAPI codegen gotchas](orval-codegen-gotchas.md) — reusable pitfalls generating Zod validators/types via orval in this monorepo.

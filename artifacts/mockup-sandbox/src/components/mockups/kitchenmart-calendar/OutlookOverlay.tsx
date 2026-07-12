@@ -1,47 +1,33 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
-  Search, Map, Filter, Clock, X, RefreshCw, Mail, Calendar as CalendarIcon,
+  Search, Map as MapIcon, Filter, Clock, X, RefreshCw, Mail, Calendar as CalendarIcon,
   Users, ChevronDown, ChevronLeft, ChevronRight, Send, Save, MapPin,
-  AlignLeft, User, Type
+  AlignLeft, User, Type, Trash2, AlertTriangle, Loader2
 } from 'lucide-react';
+import {
+  ApiError,
+  createEvent,
+  deleteEvent,
+  fetchHubspotDeals,
+  fetchReps,
+  fetchSchedule,
+  searchHubspotContacts,
+  updateEvent,
+  type ApiHubspotContact,
+  type ApiHubspotDeal,
+  type ApiRep,
+  type ApiScheduleItem,
+  type ApiSlotStatus,
+} from './api';
 
 // --- Types ---
-type SlotStatus =
-  | 'empty'
-  | 'open'
-  | 'initialAppt'
-  | 'booked'
-  | 'dayOff'
-  | 'closed'
-  | 'holiday'
-  | 'canceled'
-  | 'showroom'
-  | 'atVendor';
+// Real Outlook data never comes back as "empty" — a business-hour slot
+// with no Graph event is "open" (available to book). "empty" only ever
+// existed for the pre-data mockup and has been removed.
+type SlotStatus = ApiSlotStatus;
+type Rep = ApiRep;
 
-interface Rep {
-  id: string;
-  name: string;
-  territory: string;
-  zip: string;
-}
-
-interface SlotData {
-  id: string;
-  repId: string;
-  time: string;
-  day: string; // e.g., 'Monday', 'Tuesday'
-  status: SlotStatus;
-  calendarId?: string;
-  title?: string;
-  recipients?: string[];
-  location?: string;
-  notes?: string;
-  startTime?: string;
-  endTime?: string;
-}
-
-// --- Status Model ---
-const STATUS_META: Record<Exclude<SlotStatus, 'empty'>, { label: string; bg: string; border: string; text: string }> = {
+const STATUS_META: Record<SlotStatus, { label: string; bg: string; border: string; text: string }> = {
   open: { label: 'Open / Available', bg: '#ff6b35', border: '#e85a25', text: '#ffffff' },
   initialAppt: { label: 'Initial Appointment', bg: '#38bdf8', border: '#0284c7', text: '#0f172a' },
   booked: { label: 'Booked', bg: '#22c55e', border: '#16a34a', text: '#052e16' },
@@ -53,80 +39,40 @@ const STATUS_META: Record<Exclude<SlotStatus, 'empty'>, { label: string; bg: str
   atVendor: { label: 'At Vendor', bg: '#7c3aed', border: '#5b21b6', text: '#ffffff' },
 };
 
-const STATUS_ORDER = Object.keys(STATUS_META) as Exclude<SlotStatus, 'empty'>[];
+const STATUS_ORDER = Object.keys(STATUS_META) as SlotStatus[];
 
-// --- Mock Data ---
-const REPS: Rep[] = [
-  { id: '1', name: 'Mike R.', territory: 'NWD', zip: '331' },
-  { id: '2', name: 'Sarah L.', territory: 'SWD', zip: '332' },
-  { id: '3', name: 'Dave C.', territory: 'NED', zip: '333' },
-  { id: '4', name: 'Jessica M.', territory: 'SED', zip: '334' },
-  { id: '5', name: 'Tom H.', territory: 'CEN', zip: '335' },
-  { id: '6', name: 'Rachel B.', territory: 'NWD', zip: '331' },
-  { id: '7', name: 'Kevin W.', territory: 'SWD', zip: '332' },
-  { id: '8', name: 'Amanda P.', territory: 'NED', zip: '333' },
-  { id: '9', name: 'Brian S.', territory: 'SED', zip: '334' },
-  { id: '10', name: 'John D.', territory: 'CEN', zip: '335' },
-];
+// 08:00 through 17:30 in 30-minute steps (minutes-from-midnight), matching
+// the 30-minute grid the /schedule endpoint returns.
+const BUSINESS_START_MIN = 8 * 60;
+const BUSINESS_END_MIN = 18 * 60;
+const SLOT_STEP_MIN = 30;
+const TIME_SLOTS: number[] = [];
+for (let m = BUSINESS_START_MIN; m < BUSINESS_END_MIN; m += SLOT_STEP_MIN) TIME_SLOTS.push(m);
 
-const TIMES = [
-  '08:00 AM', '08:30 AM', '09:00 AM', '09:30 AM',
-  '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM',
-  '12:00 PM', '12:30 PM', '01:00 PM', '01:30 PM',
-  '02:00 PM', '02:30 PM', '03:00 PM', '03:30 PM',
-  '04:00 PM', '04:30 PM', '05:00 PM', '05:30 PM'
-];
+function minutesToLabel(minutes: number): string {
+  const d = new Date(2000, 0, 1, Math.floor(minutes / 60), minutes % 60);
+  return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+}
 
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+const TIME_LABELS = TIME_SLOTS.map(minutesToLabel);
 
-// Static reference week (Monday) so the mock date picker has something to anchor to.
-const WEEK_START = new Date(2026, 6, 13); // Monday, July 13, 2026
-
-function dayToDate(day: string): Date {
-  const offset = DAYS.indexOf(day);
-  const d = new Date(WEEK_START.getTime());
-  d.setDate(d.getDate() + Math.max(offset, 0));
-  return d;
+function getMonday(d: Date): Date {
+  const date = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const day = date.getDay();
+  const diff = day === 0 ? -6 : 1 - day;
+  date.setDate(date.getDate() + diff);
+  return date;
 }
 
 function fmtDate(d: Date): string {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function addMinutesToTimeLabel(label: string, minutes: number): string {
-  const idx = TIMES.indexOf(label);
-  if (idx === -1) return label;
-  const step = Math.round(minutes / 30);
-  const next = TIMES[Math.min(TIMES.length - 1, Math.max(0, idx + step))];
-  return next;
+function combineDateAndMinutes(date: Date, minutes: number): Date {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  d.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0);
+  return d;
 }
-
-// Generate initial mock schedule
-const generateInitialSlots = (): Record<string, SlotData> => {
-  const slots: Record<string, SlotData> = {};
-
-  REPS.forEach(rep => {
-    DAYS.forEach(day => {
-      TIMES.forEach(time => {
-        const id = `${rep.id}-${day}-${time}`;
-
-        // Randomize status for a realistic look
-        let status: SlotStatus = 'empty';
-        const rand = Math.random();
-
-        if (rand > 0.88) status = 'booked';
-        else if (rand > 0.78) status = 'initialAppt';
-        else if (rand > 0.7) status = 'open';
-        else if (rand > 0.67) status = 'dayOff';
-        else if (rand > 0.65) status = 'showroom';
-        else if (rand > 0.63) status = 'atVendor';
-
-        slots[id] = { id, repId: rep.id, time, day, status };
-      });
-    });
-  });
-  return slots;
-};
 
 // --- Small building blocks ---
 
@@ -220,64 +166,198 @@ function DatePicker({ value, onChange }: { value: Date; onChange: (d: Date) => v
   );
 }
 
+// A grid cell is either backed by a real Graph event (item present) or an
+// open slot we synthesized locally because /schedule returned no event
+// covering that half hour.
+interface SlotView {
+  repId: number;
+  date: Date; // the calendar day this cell falls on
+  startMinutes: number;
+  item: ApiScheduleItem | null;
+}
+
+function slotStatus(slot: SlotView): SlotStatus {
+  return slot.item?.status ?? 'open';
+}
+
 interface DraftData {
-  calendarId: string;
+  calendarId: number;
   title: string;
-  recipients: string[];
+  attendeeEmails: string[];
   date: Date;
   startTime: string;
   endTime: string;
   location: string;
   notes: string;
-  status: Exclude<SlotStatus, 'empty'>;
+  status: SlotStatus;
+  hubspotContactId: string | null;
+  hubspotDealId: string | null;
+}
+
+function HubspotContactSearch({
+  onSelect,
+}: {
+  onSelect: (contact: ApiHubspotContact, deal: ApiHubspotDeal | null) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<ApiHubspotContact[]>([]);
+  const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [error, setError] = useState('');
+  const [selected, setSelected] = useState<ApiHubspotContact | null>(null);
+  const [deals, setDeals] = useState<ApiHubspotDeal[]>([]);
+  const [dealsStatus, setDealsStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+
+  const runSearch = async () => {
+    if (query.trim().length < 2) {
+      setError('Type at least 2 characters');
+      setStatus('error');
+      return;
+    }
+    setStatus('loading');
+    try {
+      const contacts = await searchHubspotContacts(query.trim());
+      setResults(contacts);
+      setStatus('idle');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not search HubSpot contacts');
+      setStatus('error');
+    }
+  };
+
+  const pickContact = async (contact: ApiHubspotContact) => {
+    setSelected(contact);
+    setResults([]);
+    setDealsStatus('loading');
+    try {
+      const contactDeals = await fetchHubspotDeals(contact.id);
+      setDeals(contactDeals);
+      setDealsStatus('idle');
+      onSelect(contact, contactDeals[0] ?? null);
+    } catch {
+      setDeals([]);
+      setDealsStatus('error');
+      onSelect(contact, null);
+    }
+  };
+
+  return (
+    <div>
+      <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center gap-1.5">
+        <Search size={11} /> HubSpot Contact
+      </label>
+      {selected ? (
+        <div className="bg-[#0f1722] border border-[#2a3441] rounded px-3 py-2 flex items-center justify-between">
+          <div>
+            <div className="text-sm text-white font-medium">{selected.name}</div>
+            <div className="text-[10px] text-slate-400 font-mono">{selected.email ?? 'no email'} • {selected.phone ?? 'no phone'}</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => { setSelected(null); setDeals([]); }}
+            className="text-slate-400 hover:text-white p-1"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      ) : (
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } }}
+            placeholder="Search name, email, or phone..."
+            className="flex-1 bg-[#0f1722] border border-[#2a3441] rounded px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#38bdf8]"
+          />
+          <button
+            type="button"
+            onClick={runSearch}
+            className="bg-[#2a3441] hover:bg-[#354256] text-white text-xs font-semibold px-3 rounded transition-colors"
+          >
+            {status === 'loading' ? <Loader2 size={13} className="animate-spin" /> : 'Search'}
+          </button>
+        </div>
+      )}
+      {status === 'error' && <p className="text-[11px] text-rose-400 mt-1">{error}</p>}
+      {results.length > 0 && (
+        <div className="mt-1 bg-[#151e2b] border border-[#2a3441] rounded-md shadow-2xl max-h-40 overflow-y-auto">
+          {results.map(c => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => pickContact(c)}
+              className="w-full text-left px-3 py-2 text-sm text-slate-200 hover:bg-[#2a3441] flex items-center justify-between"
+            >
+              <span>{c.name}</span>
+              <span className="text-[10px] text-slate-500 font-mono">{c.email ?? c.phone ?? ''}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {selected && dealsStatus === 'loading' && <p className="text-[11px] text-slate-500 mt-1">Loading deals…</p>}
+      {selected && deals.length > 0 && (
+        <div className="mt-1 text-[11px] text-slate-400">
+          Associated deal: <span className="text-slate-200 font-medium">{deals[0].name}</span>
+          {deals[0].stage ? <span className="text-slate-500"> ({deals[0].stage})</span> : null}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function InviteModal({
   slot,
   rep,
+  reps,
   daySlots,
   onClose,
   onSave,
+  onDelete,
+  saving,
+  saveError,
 }: {
-  slot: SlotData;
+  slot: SlotView;
   rep: Rep;
-  daySlots: SlotData[];
+  reps: Rep[];
+  daySlots: SlotView[];
   onClose: () => void;
   onSave: (data: DraftData, send: boolean) => void;
+  onDelete: () => void;
+  saving: boolean;
+  saveError: string | null;
 }) {
+  const item = slot.item;
   const [draft, setDraft] = useState<DraftData>(() => ({
-    calendarId: slot.calendarId ?? rep.id,
-    title: slot.title ?? (slot.status === 'empty' ? '' : `${STATUS_META[slot.status as Exclude<SlotStatus, 'empty'>]?.label ?? ''}`),
-    recipients: slot.recipients ?? [],
-    date: dayToDate(slot.day),
-    startTime: slot.startTime ?? slot.time,
-    endTime: slot.endTime ?? addMinutesToTimeLabel(slot.time, 30),
-    location: slot.location ?? '',
-    notes: slot.notes ?? '',
-    status: (slot.status === 'empty' ? 'open' : slot.status) as Exclude<SlotStatus, 'empty'>,
+    calendarId: slot.repId,
+    title: item?.title ?? (slotStatus(slot) === 'open' ? '' : STATUS_META[slotStatus(slot)].label),
+    attendeeEmails: item?.attendees ?? [],
+    date: slot.date,
+    startTime: TIME_LABELS[TIME_SLOTS.indexOf(slot.startMinutes)] ?? TIME_LABELS[0],
+    endTime: TIME_LABELS[Math.min(TIME_SLOTS.length - 1, TIME_SLOTS.indexOf(slot.startMinutes) + 1)] ?? TIME_LABELS[1],
+    location: item?.location ?? '',
+    notes: item?.notes ?? '',
+    status: slotStatus(slot),
+    hubspotContactId: item?.hubspotContactId ?? null,
+    hubspotDealId: item?.hubspotDealId ?? null,
   }));
 
   const [recipientInput, setRecipientInput] = useState('');
-  const [showRecipientSuggestions, setShowRecipientSuggestions] = useState(false);
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [calendarMenuOpen, setCalendarMenuOpen] = useState(false);
 
-  const suggestions = REPS.filter(
-    r => r.name.toLowerCase().includes(recipientInput.toLowerCase()) && !draft.recipients.includes(r.name)
-  ).slice(0, 5);
-
-  const addRecipient = (name: string) => {
-    if (!name.trim()) return;
-    setDraft(d => ({ ...d, recipients: [...d.recipients, name.trim()] }));
+  const addRecipient = (email: string) => {
+    const trimmed = email.trim();
+    if (!trimmed || draft.attendeeEmails.includes(trimmed)) return;
+    setDraft(d => ({ ...d, attendeeEmails: [...d.attendeeEmails, trimmed] }));
     setRecipientInput('');
-    setShowRecipientSuggestions(false);
   };
 
-  const removeRecipient = (name: string) => {
-    setDraft(d => ({ ...d, recipients: d.recipients.filter(r => r !== name) }));
+  const removeRecipient = (email: string) => {
+    setDraft(d => ({ ...d, attendeeEmails: d.attendeeEmails.filter(r => r !== email) }));
   };
 
   const statusMeta = STATUS_META[draft.status];
+  const isExisting = Boolean(item?.eventId);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -287,22 +367,39 @@ function InviteModal({
         <div className="bg-[#1a2333] border-b border-[#2a3441] px-4 py-2.5 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <button
+              disabled={saving}
               onClick={() => onSave(draft, false)}
-              className="flex items-center gap-1.5 bg-[#2a3441] hover:bg-[#354256] text-white text-xs font-semibold px-3 py-1.5 rounded transition-colors"
+              className="flex items-center gap-1.5 bg-[#2a3441] hover:bg-[#354256] disabled:opacity-50 text-white text-xs font-semibold px-3 py-1.5 rounded transition-colors"
             >
-              <Save size={13} /> Save
+              {saving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Save
             </button>
             <button
+              disabled={saving}
               onClick={() => onSave(draft, true)}
-              className="flex items-center gap-1.5 bg-[#005a9e] hover:bg-[#0a6db6] text-white text-xs font-semibold px-3 py-1.5 rounded transition-colors"
+              className="flex items-center gap-1.5 bg-[#005a9e] hover:bg-[#0a6db6] disabled:opacity-50 text-white text-xs font-semibold px-3 py-1.5 rounded transition-colors"
             >
-              <Send size={13} /> Send
+              {saving ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />} Send
             </button>
+            {isExisting && (
+              <button
+                disabled={saving}
+                onClick={onDelete}
+                className="flex items-center gap-1.5 bg-[#7f1d1d] hover:bg-[#991b1b] disabled:opacity-50 text-white text-xs font-semibold px-3 py-1.5 rounded transition-colors"
+              >
+                <Trash2 size={13} /> Cancel booking
+              </button>
+            )}
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-white p-1">
             <X size={16} />
           </button>
         </div>
+
+        {saveError && (
+          <div className="bg-[#3a1414] border-b border-[#5c1414] px-4 py-2 flex items-center gap-2 text-rose-300 text-xs shrink-0">
+            <AlertTriangle size={13} /> {saveError}
+          </div>
+        )}
 
         <div className="flex-1 overflow-hidden flex">
           {/* Main form */}
@@ -320,7 +417,7 @@ function InviteModal({
               >
                 <span>
                   {(() => {
-                    const r = REPS.find(rr => rr.id === draft.calendarId);
+                    const r = reps.find(rr => rr.id === draft.calendarId);
                     return r ? `${r.name} — ${r.territory}` : 'Select calendar';
                   })()}
                 </span>
@@ -328,7 +425,7 @@ function InviteModal({
               </button>
               {calendarMenuOpen && (
                 <div className="absolute z-40 top-full mt-1 left-0 right-0 bg-[#151e2b] border border-[#2a3441] rounded-md shadow-2xl max-h-56 overflow-y-auto">
-                  {REPS.map(r => (
+                  {reps.map(r => (
                     <button
                       key={r.id}
                       type="button"
@@ -336,7 +433,7 @@ function InviteModal({
                       className="w-full text-left px-3 py-2 text-sm text-slate-200 hover:bg-[#2a3441] flex items-center justify-between"
                     >
                       <span>{r.name}</span>
-                      <span className="text-[10px] font-mono text-slate-500">{r.territory} • {r.zip}</span>
+                      <span className="text-[10px] font-mono text-slate-500">{r.territory} • {r.zipPrefix}</span>
                     </button>
                   ))}
                 </div>
@@ -357,45 +454,44 @@ function InviteModal({
               />
             </div>
 
-            {/* Recipients */}
+            {/* Recipients (real attendee emails — Graph emails these on Send) */}
             <div className="relative">
               <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 flex items-center gap-1.5">
-                <User size={11} /> Recipients
+                <User size={11} /> Attendee Emails
               </label>
               <div className="w-full min-h-[38px] bg-[#0f1722] border border-[#2a3441] rounded px-2 py-1.5 flex flex-wrap gap-1.5 items-center focus-within:border-[#38bdf8]">
-                {draft.recipients.map(name => (
-                  <span key={name} className="flex items-center gap-1 bg-[#2a3441] text-slate-200 text-xs px-2 py-1 rounded-full">
-                    {name}
-                    <button onClick={() => removeRecipient(name)} className="hover:text-white text-slate-400">
+                {draft.attendeeEmails.map(email => (
+                  <span key={email} className="flex items-center gap-1 bg-[#2a3441] text-slate-200 text-xs px-2 py-1 rounded-full">
+                    {email}
+                    <button onClick={() => removeRecipient(email)} className="hover:text-white text-slate-400">
                       <X size={10} />
                     </button>
                   </span>
                 ))}
                 <input
-                  type="text"
+                  type="email"
                   value={recipientInput}
-                  onChange={(e) => { setRecipientInput(e.target.value); setShowRecipientSuggestions(true); }}
-                  onFocus={() => setShowRecipientSuggestions(true)}
+                  onChange={(e) => setRecipientInput(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addRecipient(recipientInput); } }}
-                  placeholder={draft.recipients.length === 0 ? 'Type a name and press Enter...' : ''}
+                  placeholder={draft.attendeeEmails.length === 0 ? 'homeowner@example.com — press Enter' : ''}
                   className="flex-1 min-w-[100px] bg-transparent text-sm text-white placeholder:text-slate-500 focus:outline-none py-0.5"
                 />
               </div>
-              {showRecipientSuggestions && suggestions.length > 0 && (
-                <div className="absolute z-40 top-full mt-1 left-0 right-0 bg-[#151e2b] border border-[#2a3441] rounded-md shadow-2xl max-h-40 overflow-y-auto">
-                  {suggestions.map(r => (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => addRecipient(r.name)}
-                      className="w-full text-left px-3 py-1.5 text-sm text-slate-200 hover:bg-[#2a3441]"
-                    >
-                      {r.name} <span className="text-[10px] text-slate-500 font-mono ml-1">{r.territory}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
+
+            {/* HubSpot contact lookup */}
+            <HubspotContactSearch
+              onSelect={(contact, deal) => {
+                setDraft(d => ({
+                  ...d,
+                  hubspotContactId: contact.id,
+                  hubspotDealId: deal?.id ?? null,
+                  attendeeEmails: contact.email && !d.attendeeEmails.includes(contact.email)
+                    ? [...d.attendeeEmails, contact.email]
+                    : d.attendeeEmails,
+                }));
+              }}
+            />
 
             {/* Date + times */}
             <div className="grid grid-cols-3 gap-3">
@@ -412,7 +508,7 @@ function InviteModal({
                   onChange={(e) => setDraft(d => ({ ...d, startTime: e.target.value }))}
                   className="w-full bg-[#0f1722] border border-[#2a3441] rounded px-2 py-2 text-sm text-white focus:outline-none focus:border-[#38bdf8]"
                 >
-                  {TIMES.map(t => <option key={t} value={t}>{t}</option>)}
+                  {TIME_LABELS.map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
               <div>
@@ -424,7 +520,7 @@ function InviteModal({
                   onChange={(e) => setDraft(d => ({ ...d, endTime: e.target.value }))}
                   className="w-full bg-[#0f1722] border border-[#2a3441] rounded px-2 py-2 text-sm text-white focus:outline-none focus:border-[#38bdf8]"
                 >
-                  {TIMES.map(t => <option key={t} value={t}>{t}</option>)}
+                  {TIME_LABELS.map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>
             </div>
@@ -475,6 +571,9 @@ function InviteModal({
                   })}
                 </div>
               )}
+              {draft.status === 'open' && isExisting && (
+                <p className="text-[11px] text-slate-500 mt-1">Saving as "Open" deletes this Outlook event and frees the slot.</p>
+              )}
             </div>
 
             {/* Notes */}
@@ -495,27 +594,27 @@ function InviteModal({
           {/* Right side: day availability panel */}
           <div className="w-52 border-l border-[#2a3441] bg-[#0f1722] flex flex-col shrink-0">
             <div className="px-3 py-2.5 border-b border-[#2a3441]">
-              <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">{slot.day}</div>
+              <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                {slot.date.toLocaleDateString('en-US', { weekday: 'long' })}
+              </div>
               <div className="text-xs text-slate-300 font-medium mt-0.5">{rep.name}'s Day</div>
             </div>
             <div className="flex-1 overflow-y-auto no-scrollbar">
               {daySlots.map(s => {
-                const isRange = TIMES.indexOf(s.time) >= TIMES.indexOf(draft.startTime) && TIMES.indexOf(s.time) < TIMES.indexOf(draft.endTime);
-                const meta = s.status !== 'empty' ? STATUS_META[s.status as Exclude<SlotStatus, 'empty'>] : null;
+                const label = TIME_LABELS[TIME_SLOTS.indexOf(s.startMinutes)];
+                const isRange = TIME_SLOTS.indexOf(s.startMinutes) >= TIME_LABELS.indexOf(draft.startTime) && TIME_SLOTS.indexOf(s.startMinutes) < TIME_LABELS.indexOf(draft.endTime);
+                const meta = STATUS_META[slotStatus(s)];
                 return (
                   <button
                     type="button"
-                    key={s.id}
-                    onClick={() => setDraft(d => ({ ...d, startTime: s.time, endTime: addMinutesToTimeLabel(s.time, 30) }))}
+                    key={s.startMinutes}
+                    onClick={() => setDraft(d => ({ ...d, startTime: label, endTime: TIME_LABELS[Math.min(TIME_LABELS.length - 1, TIME_SLOTS.indexOf(s.startMinutes) + 1)] }))}
                     className={`w-full flex items-center gap-2 px-3 py-1.5 text-left border-b border-[#1a2333] transition-colors ${
                       isRange ? 'bg-[#1a2333]' : 'hover:bg-[#151e2b]'
                     }`}
                   >
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: meta ? meta.bg : '#2a3441' }}
-                    ></span>
-                    <span className={`text-[11px] font-mono ${isRange ? 'text-white font-bold' : 'text-slate-400'}`}>{s.time}</span>
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: meta.bg }}></span>
+                    <span className={`text-[11px] font-mono ${isRange ? 'text-white font-bold' : 'text-slate-400'}`}>{label}</span>
                   </button>
                 );
               })}
@@ -530,109 +629,202 @@ function InviteModal({
 // --- Main component ---
 
 export default function OutlookOverlay() {
-  const [activeTab, setActiveTab] = useState<string>('master'); // 'master' | rep.id
-  const [slots, setSlots] = useState<Record<string, SlotData>>(generateInitialSlots());
-  const [modalSlotId, setModalSlotId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'master' | number>('master');
+  const [weekStart, setWeekStart] = useState<Date>(() => getMonday(new Date()));
 
-  // Filters
+  const [reps, setReps] = useState<Rep[] | null>(null);
+  const [repsError, setRepsError] = useState<string | null>(null);
+
+  const [schedule, setSchedule] = useState<ApiScheduleItem[] | null>(null);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [scheduleLoading, setScheduleLoading] = useState(false);
+
+  const [modalKey, setModalKey] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [territoryFilter, setTerritoryFilter] = useState<string>('ALL');
 
+  const days = useMemo(() => {
+    return Array.from({ length: 5 }, (_, i) => {
+      const d = new Date(weekStart);
+      d.setDate(d.getDate() + i);
+      return d;
+    });
+  }, [weekStart]);
+
+  useEffect(() => {
+    fetchReps()
+      .then(setReps)
+      .catch((err) => setRepsError(err instanceof ApiError ? err.message : 'Could not load the rep directory'));
+  }, []);
+
+  const loadSchedule = useCallback(() => {
+    if (!reps || reps.length === 0) return;
+    setScheduleLoading(true);
+    setScheduleError(null);
+    const start = combineDateAndMinutes(days[0], BUSINESS_START_MIN);
+    const end = combineDateAndMinutes(days[days.length - 1], BUSINESS_END_MIN);
+    fetchSchedule(reps.map(r => r.id), start, end)
+      .then((res) => setSchedule(res.items))
+      .catch((err) => setScheduleError(err instanceof ApiError ? err.message : 'Could not load Outlook availability'))
+      .finally(() => setScheduleLoading(false));
+  }, [reps, days]);
+
+  useEffect(() => {
+    loadSchedule();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reps, weekStart]);
+
   const filteredReps = useMemo(() => {
-    return REPS.filter(rep => {
+    if (!reps) return [];
+    return reps.filter(rep => {
       const matchesSearch = rep.name.toLowerCase().includes(searchQuery.toLowerCase());
       const matchesTerritory = territoryFilter === 'ALL' || rep.territory === territoryFilter;
       return matchesSearch && matchesTerritory;
     });
-  }, [searchQuery, territoryFilter]);
+  }, [reps, searchQuery, territoryFilter]);
 
-  const getSlot = (repId: string, day: string, time: string): SlotData => {
-    const id = `${repId}-${day}-${time}`;
-    return slots[id] || { id, repId, time, day, status: 'empty' };
-  };
+  const territories = useMemo(() => {
+    if (!reps) return ['ALL'];
+    return ['ALL', ...Array.from(new Set(reps.map(r => r.territory))).sort()];
+  }, [reps]);
 
-  const openModalFor = (slot: SlotData) => setModalSlotId(slot.id);
-  const closeModal = () => setModalSlotId(null);
-
-  const handleSaveModal = (slot: SlotData, data: DraftData) => {
-    // The calendar dropdown lets a dispatcher move the appointment to a different
-    // rep's grid. Recompute the target cell (rep/day/time) from the draft and
-    // relocate the slot's data there, clearing the original cell if it moved.
-    const computedDayName = data.date.toLocaleDateString('en-US', { weekday: 'long' });
-    const newDay = DAYS.includes(computedDayName) ? computedDayName : slot.day;
-    const newRepId = data.calendarId;
-    const newTime = data.startTime;
-    const newId = `${newRepId}-${newDay}-${newTime}`;
-
-    setSlots(prev => {
-      const next = { ...prev };
-      if (newId !== slot.id) {
-        delete next[slot.id];
-      }
-      next[newId] = {
-        id: newId,
-        repId: newRepId,
-        day: newDay,
-        time: newTime,
-        status: data.status,
-        calendarId: newRepId,
-        title: data.title,
-        recipients: data.recipients,
-        location: data.location,
-        notes: data.notes,
-        startTime: data.startTime,
-        endTime: data.endTime,
-      };
-      return next;
-    });
-    closeModal();
-  };
-
-  const renderSlot = (slot: SlotData, rep: Rep) => {
-    let bgStyle: React.CSSProperties = { backgroundColor: '#1a2333', borderColor: '#2a3441' };
-    let textColor = '#94a3b8';
-    let borderClass = 'border-dashed';
-
-    if (slot.status !== 'empty') {
-      const meta = STATUS_META[slot.status];
-      bgStyle = { backgroundColor: meta.bg, borderColor: meta.border, boxShadow: `0 0 10px ${meta.bg}4d` };
-      textColor = meta.text;
-      borderClass = 'border-solid';
+  const itemsByKey = useMemo(() => {
+    const map = new Map<string, ApiScheduleItem>();
+    if (!schedule) return map;
+    for (const item of schedule) {
+      const start = new Date(item.start);
+      const dayIdx = days.findIndex(d => d.toDateString() === start.toDateString());
+      if (dayIdx === -1) continue;
+      const minutesOfDay = start.getHours() * 60 + start.getMinutes();
+      if (!TIME_SLOTS.includes(minutesOfDay)) continue;
+      map.set(`${item.repId}-${dayIdx}-${minutesOfDay}`, item);
     }
+    return map;
+  }, [schedule, days]);
+
+  const getSlot = (repId: number, dayIdx: number, startMinutes: number): SlotView => {
+    const item = itemsByKey.get(`${repId}-${dayIdx}-${startMinutes}`) ?? null;
+    return { repId, date: days[dayIdx], startMinutes, item };
+  };
+
+  const openModalFor = (slot: SlotView) => {
+    const dayIdx = days.findIndex(d => d.toDateString() === slot.date.toDateString());
+    setModalKey(`${slot.repId}-${dayIdx}-${slot.startMinutes}`);
+    setSaveError(null);
+  };
+  const closeModal = () => { setModalKey(null); setSaveError(null); };
+
+  const modalSlot: SlotView | null = useMemo(() => {
+    if (!modalKey) return null;
+    const [repIdStr, dayIdxStr, minutesStr] = modalKey.split('-');
+    const dayIdx = Number(dayIdxStr);
+    if (dayIdx < 0 || dayIdx >= days.length) return null;
+    return getSlot(Number(repIdStr), dayIdx, Number(minutesStr));
+  }, [modalKey, days, itemsByKey]);
+
+  const modalRep = modalSlot && reps ? reps.find(r => r.id === modalSlot.repId) ?? null : null;
+
+  const handleSaveModal = async (slot: SlotView, data: DraftData, send: boolean) => {
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const startIdx = TIME_LABELS.indexOf(data.startTime);
+      const endIdx = TIME_LABELS.indexOf(data.endTime);
+      const startMinutes = TIME_SLOTS[startIdx] ?? slot.startMinutes;
+      const endMinutes = endIdx > startIdx ? (TIME_SLOTS[endIdx] ?? startMinutes + 30) : startMinutes + 30;
+      const start = combineDateAndMinutes(data.date, startMinutes);
+      const end = combineDateAndMinutes(data.date, endMinutes);
+
+      if (data.status === 'open') {
+        if (slot.item?.eventId) {
+          await deleteEvent(slot.item.eventId);
+        }
+        await loadSchedule();
+        closeModal();
+        return;
+      }
+
+      const payload = {
+        repId: data.calendarId,
+        title: data.title || STATUS_META[data.status].label,
+        start: start.toISOString(),
+        end: end.toISOString(),
+        status: data.status,
+        location: data.location || undefined,
+        notes: data.notes || undefined,
+        attendeeEmails: data.attendeeEmails,
+        notify: send,
+        hubspotContactId: data.hubspotContactId ?? undefined,
+        hubspotDealId: data.hubspotDealId ?? undefined,
+      };
+
+      if (slot.item?.eventId) {
+        await updateEvent(slot.item.eventId, payload);
+      } else {
+        await createEvent(payload);
+      }
+      await loadSchedule();
+      closeModal();
+    } catch (err) {
+      setSaveError(err instanceof ApiError ? err.message : 'Something went wrong saving this booking.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteModal = async (slot: SlotView) => {
+    if (!slot.item?.eventId) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await deleteEvent(slot.item.eventId);
+      await loadSchedule();
+      closeModal();
+    } catch (err) {
+      setSaveError(err instanceof ApiError ? err.message : 'Could not cancel this booking.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const renderSlot = (slot: SlotView, rep: Rep) => {
+    const status = slotStatus(slot);
+    const meta = STATUS_META[status];
+    const bgStyle: React.CSSProperties = { backgroundColor: meta.bg, borderColor: meta.border, boxShadow: `0 0 10px ${meta.bg}4d` };
 
     return (
       <div
-        key={slot.id}
+        key={`${slot.repId}-${slot.date.toDateString()}-${slot.startMinutes}`}
         onClick={() => openModalFor(slot)}
         style={bgStyle}
-        className={`relative h-12 w-full border ${borderClass} rounded-sm cursor-pointer transition-colors duration-150 flex items-center justify-center p-1 group overflow-hidden hover:brightness-110`}
+        className="relative h-12 w-full border border-solid rounded-sm cursor-pointer transition-colors duration-150 flex items-center justify-center p-1 group overflow-hidden hover:brightness-110"
       >
-        {slot.status !== 'empty' && (
-          <div className="flex flex-col items-center justify-center w-full leading-tight font-sans tracking-tight">
-            <span className="text-[10px] font-bold truncate w-full text-center uppercase" style={{ color: textColor }}>
-              {rep.name}
-            </span>
-            <div className="flex items-center gap-1 text-[9px] font-mono mt-0.5 opacity-80" style={{ color: textColor }}>
-              <span className="font-semibold">{rep.territory}</span>
-              <span className="opacity-50">•</span>
-              <span>{rep.zip}</span>
-            </div>
+        <div className="flex flex-col items-center justify-center w-full leading-tight font-sans tracking-tight">
+          <span className="text-[10px] font-bold truncate w-full text-center uppercase" style={{ color: meta.text }}>
+            {rep.name}
+          </span>
+          <div className="flex items-center gap-1 text-[9px] font-mono mt-0.5 opacity-80" style={{ color: meta.text }}>
+            <span className="font-semibold">{rep.territory}</span>
+            <span className="opacity-50">•</span>
+            <span>{rep.zipPrefix}</span>
           </div>
-        )}
+        </div>
 
         {/* Hover Affordance */}
         <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity backdrop-blur-[1px]">
           <div className="flex items-center gap-1 text-white text-[10px] font-medium bg-black/60 px-2 py-1 rounded-full">
             <CalendarIcon size={10} className="text-white" />
-            <span>{slot.status === 'empty' ? 'Schedule' : 'Edit'}</span>
+            <span>{status === 'open' ? 'Schedule' : 'Edit'}</span>
           </div>
         </div>
       </div>
     );
   };
 
-  const modalSlot = modalSlotId ? slots[modalSlotId] || null : null;
-  const modalRep = modalSlot ? REPS.find(r => r.id === modalSlot.repId) : null;
+  const activeRep = typeof activeTab === 'number' && reps ? reps.find(r => r.id === activeTab) : null;
 
   return (
     <div className="w-full h-[100dvh] flex flex-col font-sans bg-[#0A1118] text-slate-300 overflow-hidden selection:bg-orange-500/30">
@@ -651,14 +843,27 @@ export default function OutlookOverlay() {
           </div>
         </div>
         <div className="flex items-center gap-3">
+          <button onClick={loadSchedule} title="Refresh from Outlook" className="text-white/70 hover:text-white">
+            <RefreshCw size={16} className={scheduleLoading ? 'animate-spin' : ''} />
+          </button>
           <Mail size={16} className="text-white/70 hover:text-white cursor-pointer" />
-          <CalendarIcon size={16} className="text-white/70 hover:text-white cursor-pointer" />
           <Users size={16} className="text-white/70 hover:text-white cursor-pointer" />
         </div>
       </div>
 
       {/* Main App Container */}
       <div className="flex-1 flex flex-col overflow-hidden bg-[#0A1118]">
+
+        {repsError && (
+          <div className="bg-[#3a1414] border-b border-[#5c1414] px-4 py-2 flex items-center gap-2 text-rose-300 text-xs shrink-0">
+            <AlertTriangle size={13} /> {repsError}
+          </div>
+        )}
+        {scheduleError && (
+          <div className="bg-[#3a1414] border-b border-[#5c1414] px-4 py-2 flex items-center gap-2 text-rose-300 text-xs shrink-0">
+            <AlertTriangle size={13} /> {scheduleError}
+          </div>
+        )}
 
         {/* Header / Tabs */}
         <div className="bg-[#0f1722] border-b border-[#1a2333] pt-2 px-2 shrink-0 flex flex-col">
@@ -671,13 +876,13 @@ export default function OutlookOverlay() {
                 : 'bg-transparent text-slate-500 hover:text-slate-300 hover:bg-[#151e2b]'
               }`}
             >
-              <Map size={14} />
+              <MapIcon size={14} />
               Master Board
             </button>
 
             <div className="w-px h-6 bg-[#2a3441] mx-1 self-center"></div>
 
-            {REPS.map(rep => (
+            {(reps ?? []).map(rep => (
               <button
                 key={rep.id}
                 onClick={() => setActiveTab(rep.id)}
@@ -689,7 +894,7 @@ export default function OutlookOverlay() {
               >
                 <span>{rep.name}</span>
                 {activeTab === rep.id && (
-                  <span className="text-[9px] text-[#ff6b35] font-mono -mt-0.5">{rep.territory} • {rep.zip}</span>
+                  <span className="text-[9px] text-[#ff6b35] font-mono -mt-0.5">{rep.territory} • {rep.zipPrefix}</span>
                 )}
               </button>
             ))}
@@ -697,57 +902,83 @@ export default function OutlookOverlay() {
         </div>
 
         {/* Toolbar */}
-        {activeTab === 'master' && (
-          <div className="bg-[#1a2333] py-2 px-4 flex items-center justify-between gap-4 border-b border-[#2a3441] shrink-0 flex-wrap">
-            <div className="flex items-center gap-3">
-              <div className="relative">
-                <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Find rep or zip..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="bg-[#0f1722] border border-[#2a3441] rounded text-sm text-white pl-8 pr-3 py-1.5 focus:outline-none focus:border-[#38bdf8] focus:ring-1 focus:ring-[#38bdf8] w-48 transition-all placeholder:text-slate-500"
-                />
-                {searchQuery && (
-                  <button onClick={() => setSearchQuery('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white">
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
-
-              <div className="h-5 w-px bg-[#2a3441]"></div>
-
-              <div className="flex items-center gap-1.5">
-                <Filter size={14} className="text-slate-400" />
-                <span className="text-xs font-medium text-slate-400 uppercase tracking-wider">Territory:</span>
-                <div className="flex bg-[#0f1722] rounded border border-[#2a3441] p-0.5">
-                  {['ALL', 'NWD', 'SWD', 'NED', 'SED', 'CEN'].map(t => (
-                    <button
-                      key={t}
-                      onClick={() => setTerritoryFilter(t)}
-                      className={`px-2.5 py-1 text-[10px] font-bold rounded transition-colors ${
-                        territoryFilter === t
-                        ? 'bg-[#2a3441] text-white'
-                        : 'text-slate-500 hover:text-slate-300'
-                      }`}
-                    >
-                      {t}
-                    </button>
-                  ))}
-                </div>
-              </div>
+        <div className="bg-[#1a2333] py-2 px-4 flex items-center justify-between gap-4 border-b border-[#2a3441] shrink-0 flex-wrap">
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1 bg-[#0f1722] rounded border border-[#2a3441]">
+              <button
+                onClick={() => setWeekStart(d => { const n = new Date(d); n.setDate(n.getDate() - 7); return n; })}
+                className="p-1.5 text-slate-400 hover:text-white"
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <span className="text-xs font-mono text-slate-300 px-1 whitespace-nowrap">
+                {fmtDate(days[0])} – {days[days.length - 1].toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+              </span>
+              <button
+                onClick={() => setWeekStart(d => { const n = new Date(d); n.setDate(n.getDate() + 7); return n; })}
+                className="p-1.5 text-slate-400 hover:text-white"
+              >
+                <ChevronRight size={14} />
+              </button>
             </div>
 
-            <Legend compact />
+            {activeTab === 'master' && (
+              <>
+                <div className="relative">
+                  <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Find rep or zip..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="bg-[#0f1722] border border-[#2a3441] rounded text-sm text-white pl-8 pr-3 py-1.5 focus:outline-none focus:border-[#38bdf8] focus:ring-1 focus:ring-[#38bdf8] w-48 transition-all placeholder:text-slate-500"
+                  />
+                  {searchQuery && (
+                    <button onClick={() => setSearchQuery('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white">
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="h-5 w-px bg-[#2a3441]"></div>
+
+                <div className="flex items-center gap-1.5">
+                  <Filter size={14} className="text-slate-400" />
+                  <span className="text-xs font-medium text-slate-400 uppercase tracking-wider">Territory:</span>
+                  <div className="flex bg-[#0f1722] rounded border border-[#2a3441] p-0.5">
+                    {territories.map(t => (
+                      <button
+                        key={t}
+                        onClick={() => setTerritoryFilter(t)}
+                        className={`px-2.5 py-1 text-[10px] font-bold rounded transition-colors ${
+                          territoryFilter === t
+                          ? 'bg-[#2a3441] text-white'
+                          : 'text-slate-500 hover:text-slate-300'
+                        }`}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
-        )}
+
+          <Legend compact />
+        </div>
 
         {/* Calendar Grid Container */}
         <div className="flex-1 overflow-auto bg-[#0A1118] relative no-scrollbar">
 
+          {!reps && !repsError && (
+            <div className="p-8 text-center text-slate-500 text-sm flex items-center justify-center gap-2">
+              <Loader2 size={16} className="animate-spin" /> Loading rep directory…
+            </div>
+          )}
+
           {/* MASTER VIEW */}
-          {activeTab === 'master' && (
+          {reps && activeTab === 'master' && (
             <div className="min-w-max p-4">
               <div className="grid" style={{ gridTemplateColumns: `auto repeat(${filteredReps.length}, minmax(110px, 1fr))` }}>
 
@@ -760,23 +991,21 @@ export default function OutlookOverlay() {
                 {filteredReps.map(rep => (
                   <div key={rep.id} className="sticky top-0 z-10 bg-[#0A1118]/90 backdrop-blur-md border-b border-[#2a3441] pb-2 pt-1 px-1 text-center">
                     <div className="text-sm font-bold text-slate-200">{rep.name}</div>
-                    <div className="text-[10px] font-mono text-slate-400 mt-0.5">{rep.territory} • {rep.zip}</div>
+                    <div className="text-[10px] font-mono text-slate-400 mt-0.5">{rep.territory} • {rep.zipPrefix}</div>
                   </div>
                 ))}
 
-                {/* Grid Body */}
-                {TIMES.map(time => (
-                  <React.Fragment key={time}>
-                    {/* Time Label Column */}
+                {/* Grid Body — master board shows the first day of the visible week */}
+                {TIME_SLOTS.map((minutes, ti) => (
+                  <React.Fragment key={minutes}>
                     <div className="sticky left-0 z-10 bg-[#0A1118]/95 border-r border-[#1a2333] pr-3 py-2 flex items-center justify-end w-20">
-                      <span className="text-[11px] font-mono font-medium text-slate-400">{time}</span>
+                      <span className="text-[11px] font-mono font-medium text-slate-400">{TIME_LABELS[ti]}</span>
                     </div>
 
-                    {/* Slots Columns */}
                     {filteredReps.map(rep => {
-                      const slot = getSlot(rep.id, 'Monday', time); // Master defaults to Today (Monday)
+                      const slot = getSlot(rep.id, 0, minutes);
                       return (
-                        <div key={`${rep.id}-${time}`} className="border-b border-r border-[#1a2333] p-1">
+                        <div key={`${rep.id}-${minutes}`} className="border-b border-r border-[#1a2333] p-1">
                           {renderSlot(slot, rep)}
                         </div>
                       );
@@ -788,20 +1017,20 @@ export default function OutlookOverlay() {
           )}
 
           {/* INDIVIDUAL REP VIEW */}
-          {activeTab !== 'master' && (
+          {reps && activeTab !== 'master' && activeRep && (
             <div className="p-4 h-full flex flex-col">
 
               <div className="mb-4 flex items-start justify-between flex-wrap gap-3">
                 <div>
                   <h2 className="text-xl font-bold text-white flex items-center gap-2">
-                    {REPS.find(r => r.id === activeTab)?.name}'s Schedule
+                    {activeRep.name}'s Schedule
                   </h2>
                   <div className="flex items-center gap-2 mt-1">
                     <span className="bg-[#1a2333] text-slate-300 text-xs font-mono px-2 py-0.5 rounded border border-[#2a3441]">
-                      Territory: {REPS.find(r => r.id === activeTab)?.territory}
+                      Territory: {activeRep.territory}
                     </span>
                     <span className="bg-[#1a2333] text-slate-300 text-xs font-mono px-2 py-0.5 rounded border border-[#2a3441]">
-                      Base Zip: {REPS.find(r => r.id === activeTab)?.zip}
+                      Base Zip: {activeRep.zipPrefix}
                     </span>
                   </div>
                 </div>
@@ -818,25 +1047,25 @@ export default function OutlookOverlay() {
                   <div className="sticky top-0 z-20 bg-[#151e2b] border-b border-[#2a3441] p-3 text-right">
                     <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Time</span>
                   </div>
-                  {DAYS.map(day => (
-                    <div key={day} className="sticky top-0 z-10 bg-[#151e2b] border-b border-l border-[#2a3441] p-3 text-center">
-                      <span className="text-sm font-bold text-slate-200">{day}</span>
+                  {days.map(day => (
+                    <div key={day.toDateString()} className="sticky top-0 z-10 bg-[#151e2b] border-b border-l border-[#2a3441] p-3 text-center">
+                      <span className="text-sm font-bold text-slate-200">{day.toLocaleDateString('en-US', { weekday: 'long' })}</span>
+                      <div className="text-[10px] text-slate-500 font-mono">{day.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</div>
                     </div>
                   ))}
 
                   {/* Body */}
-                  {TIMES.map(time => (
-                    <React.Fragment key={time}>
+                  {TIME_SLOTS.map((minutes, ti) => (
+                    <React.Fragment key={minutes}>
                       <div className="sticky left-0 z-10 bg-[#151e2b] border-b border-[#1a2333] pr-3 py-2 flex items-center justify-end">
-                        <span className="text-[11px] font-mono font-medium text-slate-400">{time}</span>
+                        <span className="text-[11px] font-mono font-medium text-slate-400">{TIME_LABELS[ti]}</span>
                       </div>
 
-                      {DAYS.map(day => {
-                        const rep = REPS.find(r => r.id === activeTab)!;
-                        const slot = getSlot(activeTab, day, time);
+                      {days.map((day, dayIdx) => {
+                        const slot = getSlot(activeRep.id, dayIdx, minutes);
                         return (
-                          <div key={`${day}-${time}`} className="border-b border-l border-[#1a2333] p-1.5">
-                            {renderSlot(slot, rep)}
+                          <div key={`${day.toDateString()}-${minutes}`} className="border-b border-l border-[#1a2333] p-1.5">
+                            {renderSlot(slot, activeRep)}
                           </div>
                         );
                       })}
@@ -851,13 +1080,17 @@ export default function OutlookOverlay() {
       </div>
 
       {/* Outlook-style invite modal */}
-      {modalSlot && modalRep && (
+      {modalSlot && modalRep && reps && (
         <InviteModal
           slot={modalSlot}
           rep={modalRep}
-          daySlots={TIMES.map(t => getSlot(modalSlot.repId, modalSlot.day, t))}
+          reps={reps}
+          daySlots={TIME_SLOTS.map(m => getSlot(modalSlot.repId, days.findIndex(d => d.toDateString() === modalSlot.date.toDateString()), m))}
           onClose={closeModal}
-          onSave={(data) => handleSaveModal(modalSlot, data)}
+          onSave={(data, send) => handleSaveModal(modalSlot, data, send)}
+          onDelete={() => handleDeleteModal(modalSlot)}
+          saving={saving}
+          saveError={saveError}
         />
       )}
     </div>
