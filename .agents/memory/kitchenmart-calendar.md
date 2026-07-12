@@ -9,4 +9,5 @@
     - UI target is an Outlook task pane add-in (embedded in Outlook desktop/web/mobile), with a Master tab (combined view across all 10 reps) plus one tab per rep.
     - Planned real architecture (not yet built): Microsoft Graph getSchedule for merged multi-rep free/busy, Graph event creation on click, flowing into HubSpot the same way existing meetings sync. Requires KitchenMart M365 tenant admin consent (delegated or app-only permissions) — user confirmed they have both M365 admin access and HubSpot API access.
     - Mockup lives at artifacts/mockup-sandbox/src/components/mockups/kitchenmart-calendar/OutlookOverlay.tsx — visual/interaction only, no live data.
+    - Invite modal's Calendar dropdown actually reassigns the booking: saving recomputes the target rep/day/time key from draft.calendarId/date/startTime and moves the slot object there, deleting the old key if it changed. No conflict/double-booking check exists yet.
     

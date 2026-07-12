@@ -555,20 +555,36 @@ export default function OutlookOverlay() {
   const closeModal = () => setModalSlotId(null);
 
   const handleSaveModal = (slot: SlotData, data: DraftData) => {
-    setSlots(prev => ({
-      ...prev,
-      [slot.id]: {
-        ...slot,
+    // The calendar dropdown lets a dispatcher move the appointment to a different
+    // rep's grid. Recompute the target cell (rep/day/time) from the draft and
+    // relocate the slot's data there, clearing the original cell if it moved.
+    const computedDayName = data.date.toLocaleDateString('en-US', { weekday: 'long' });
+    const newDay = DAYS.includes(computedDayName) ? computedDayName : slot.day;
+    const newRepId = data.calendarId;
+    const newTime = data.startTime;
+    const newId = `${newRepId}-${newDay}-${newTime}`;
+
+    setSlots(prev => {
+      const next = { ...prev };
+      if (newId !== slot.id) {
+        delete next[slot.id];
+      }
+      next[newId] = {
+        id: newId,
+        repId: newRepId,
+        day: newDay,
+        time: newTime,
         status: data.status,
-        calendarId: data.calendarId,
+        calendarId: newRepId,
         title: data.title,
         recipients: data.recipients,
         location: data.location,
         notes: data.notes,
         startTime: data.startTime,
         endTime: data.endTime,
-      },
-    }));
+      };
+      return next;
+    });
     closeModal();
   };
 
