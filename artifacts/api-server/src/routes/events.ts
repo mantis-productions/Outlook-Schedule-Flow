@@ -12,7 +12,16 @@ import { encodeEventToken, decodeEventToken } from "../lib/slotStatus";
 
 const router: IRouter = Router();
 
-const DEFAULT_TIME_ZONE = "America/New_York";
+// body.start/body.end are always full UTC instants (zod parses them into
+// Date objects, and .toISOString() below always yields a "Z"-suffixed
+// UTC string). Microsoft Graph's event dateTime/timeZone pair interprets
+// the dateTime digits *as wall-clock time in the given timeZone* — it
+// does not treat a trailing "Z" as UTC. Telling Graph "UTC" here (rather
+// than KitchenMart's business timezone) is what makes the UTC digits we
+// send actually mean UTC; using the business timezone name instead would
+// silently re-interpret the same digits as local business time and shift
+// every booking by the zone's UTC offset.
+const GRAPH_TIME_ZONE = "UTC";
 
 async function findRep(id: number) {
   const [rep] = await db.select().from(repsTable).where(eq(repsTable.id, id));
@@ -50,7 +59,7 @@ router.post("/events", async (req, res): Promise<void> => {
       status: body.status,
       startIso,
       endIso,
-      timeZone: DEFAULT_TIME_ZONE,
+      timeZone: GRAPH_TIME_ZONE,
       location: body.location,
       notes: body.notes,
       attendeeEmails: body.attendeeEmails,
@@ -125,7 +134,7 @@ router.patch("/events/:eventId", async (req, res): Promise<void> => {
     status: body.status,
     startIso,
     endIso,
-    timeZone: DEFAULT_TIME_ZONE,
+    timeZone: GRAPH_TIME_ZONE,
     location: body.location,
     notes: body.notes,
     attendeeEmails: body.attendeeEmails,

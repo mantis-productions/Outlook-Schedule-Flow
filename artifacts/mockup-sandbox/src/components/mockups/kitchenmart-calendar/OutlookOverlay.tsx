@@ -68,10 +68,78 @@ function fmtDate(d: Date): string {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+// KitchenMart's business hours are fixed to this timezone regardless of
+// where a dispatcher's computer happens to be set — this MUST match
+// DEFAULT_TIME_ZONE in artifacts/api-server/src/routes/events.ts /
+// schedule.ts, since the server treats the ISO instants we send as
+// wall-clock times in this zone.
+const BUSINESS_TIME_ZONE = 'America/New_York';
+
+// Returns how far ahead of UTC `timeZone` is, in minutes, at the instant
+// `date` represents (positive = ahead of UTC, e.g. EDT = -240).
+function getTimeZoneOffsetMinutes(date: Date, timeZone: string): number {
+  const dtf = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const map: Record<string, string> = {};
+  for (const part of dtf.formatToParts(date)) map[part.type] = part.value;
+  const asUtc = Date.UTC(
+    Number(map.year), Number(map.month) - 1, Number(map.day),
+    Number(map.hour), Number(map.minute), Number(map.second),
+  );
+  return (asUtc - date.getTime()) / 60_000;
+}
+
+// Converts a wall-clock date/time (as a dispatcher would read it on a
+// clock in `timeZone`) into the UTC instant it represents, independent of
+// the browser's own timezone. Re-checks the offset at the computed
+// instant so DST transitions near the boundary resolve correctly.
+function zonedTimeToUtc(year: number, month: number, day: number, hours: number, minutes: number, timeZone: string): Date {
+  const utcGuess = Date.UTC(year, month, day, hours, minutes, 0, 0);
+  const offsetGuess = getTimeZoneOffsetMinutes(new Date(utcGuess), timeZone);
+  let utcMillis = utcGuess - offsetGuess * 60_000;
+  const offsetAtResult = getTimeZoneOffsetMinutes(new Date(utcMillis), timeZone);
+  if (offsetAtResult !== offsetGuess) {
+    utcMillis = utcGuess - offsetAtResult * 60_000;
+  }
+  return new Date(utcMillis);
+}
+
+// Reads the wall-clock date/time an instant corresponds to in `timeZone`
+// — the inverse of zonedTimeToUtc, used to place server-provided UTC
+// instants into the correct grid day/slot regardless of the dispatcher's
+// local timezone.
+function getZonedDateParts(date: Date, timeZone: string): { year: number; month: number; day: number; hour: number; minute: number } {
+  const dtf = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit',
+  });
+  const map: Record<string, string> = {};
+  for (const part of dtf.formatToParts(date)) map[part.type] = part.value;
+  return {
+    year: Number(map.year),
+    month: Number(map.month) - 1,
+    day: Number(map.day),
+    hour: Number(map.hour),
+    minute: Number(map.minute),
+  };
+}
+
+// Combines a calendar day (the day the dispatcher picked, by local
+// calendar date — day selection itself isn't timezone-sensitive) with a
+// business-hours minute offset, producing the UTC instant for that
+// wall-clock time in KitchenMart's fixed business timezone.
 function combineDateAndMinutes(date: Date, minutes: number): Date {
-  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  d.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0);
-  return d;
+  return zonedTimeToUtc(
+    date.getFullYear(), date.getMonth(), date.getDate(),
+    Math.floor(minutes / 60), minutes % 60,
+    BUSINESS_TIME_ZONE,
+  );
 }
 
 // --- Small building blocks ---
@@ -695,10 +763,16 @@ export default function OutlookOverlay() {
     const map = new Map<string, ApiScheduleItem>();
     if (!schedule) return map;
     for (const item of schedule) {
+      // The server returns UTC instants; place them on the grid by their
+      // wall-clock day/time in KitchenMart's business timezone, not the
+      // dispatcher's local timezone.
       const start = new Date(item.start);
-      const dayIdx = days.findIndex(d => d.toDateString() === start.toDateString());
+      const zoned = getZonedDateParts(start, BUSINESS_TIME_ZONE);
+      const dayIdx = days.findIndex(
+        d => d.getFullYear() === zoned.year && d.getMonth() === zoned.month && d.getDate() === zoned.day,
+      );
       if (dayIdx === -1) continue;
-      const minutesOfDay = start.getHours() * 60 + start.getMinutes();
+      const minutesOfDay = zoned.hour * 60 + zoned.minute;
       if (!TIME_SLOTS.includes(minutesOfDay)) continue;
       map.set(`${item.repId}-${dayIdx}-${minutesOfDay}`, item);
     }
