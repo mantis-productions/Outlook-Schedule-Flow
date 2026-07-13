@@ -69,6 +69,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public readonly status: number,
+    public readonly code?: string,
   ) {
     super(message);
   }
@@ -81,13 +82,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     let message = `Request failed with ${res.status}`;
+    let code: string | undefined;
     try {
       const body = await res.json();
       if (body?.error) message = body.error;
+      if (body?.code) code = body.code;
     } catch {
       // ignore
     }
-    throw new ApiError(message, res.status);
+    throw new ApiError(message, res.status, code);
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
@@ -141,4 +144,30 @@ export function searchHubspotContacts(q: string): Promise<ApiHubspotContact[]> {
 
 export function fetchHubspotDeals(contactId: string): Promise<ApiHubspotDeal[]> {
   return request(`/hubspot/contacts/${encodeURIComponent(contactId)}/deals`);
+}
+
+export type MicrosoftAuthMode = 'entra-app' | 'entra-delegated' | 'replit-connector' | 'unconfigured';
+
+export interface MicrosoftAuthStatus {
+  mode: MicrosoftAuthMode;
+  connected: boolean;
+  user?: {
+    displayName?: string;
+    email?: string;
+  };
+  scopes?: string[];
+  expiresAt?: string;
+  error?: string;
+}
+
+export function fetchMicrosoftAuthStatus(): Promise<MicrosoftAuthStatus> {
+  return request<MicrosoftAuthStatus>('/auth/microsoft/status');
+}
+
+export function startMicrosoftLogin(): void {
+  window.location.href = '/api/auth/microsoft/login';
+}
+
+export function logoutMicrosoft(): Promise<void> {
+  return request('/auth/microsoft/logout', { method: 'POST' });
 }

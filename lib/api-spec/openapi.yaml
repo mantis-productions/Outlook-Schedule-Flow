@@ -10,6 +10,8 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: auth
+    description: Microsoft Entra / Outlook connection
   - name: reps
     description: Field sales rep directory
   - name: schedule
@@ -30,6 +32,44 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /auth/microsoft/status:
+    get:
+      operationId: getMicrosoftAuthStatus
+      tags: [auth]
+      summary: Check Microsoft / Outlook connection status
+      responses:
+        "200":
+          description: Current auth mode and whether Graph is reachable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MicrosoftAuthStatus"
+  /auth/microsoft/login:
+    get:
+      operationId: startMicrosoftLogin
+      tags: [auth]
+      summary: Start Microsoft delegated sign-in
+      description: >
+        Redirects the browser to the Entra authorize URL. Only required when
+        OUTLOOK_AUTH_MODE=delegated. App-only mode (the default when Entra
+        credentials are present) does not need a user login.
+      responses:
+        "302":
+          description: Redirect to Microsoft login
+        "503":
+          description: Microsoft Entra is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /auth/microsoft/logout:
+    post:
+      operationId: logoutMicrosoft
+      tags: [auth]
+      summary: Clear the delegated Microsoft session
+      responses:
+        "204":
+          description: Signed out
   /reps:
     get:
       operationId: listReps
@@ -127,6 +167,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ScheduleResponse"
+        "401":
+          description: Microsoft sign-in required or token expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Missing Microsoft Graph calendar permissions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "502":
           description: Microsoft Graph returned an error (e.g. missing calendar permissions)
           content:
@@ -151,6 +203,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ScheduleItem"
+        "401":
+          description: Microsoft sign-in required or token expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Missing Microsoft Graph calendar permissions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "502":
           description: Microsoft Graph returned an error
           content:
@@ -185,6 +249,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ScheduleItem"
+        "401":
+          description: Microsoft sign-in required or token expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Missing Microsoft Graph calendar permissions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "502":
           description: Microsoft Graph returned an error
           content:
@@ -204,6 +280,18 @@ paths:
       responses:
         "204":
           description: Deleted
+        "401":
+          description: Microsoft sign-in required or token expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Missing Microsoft Graph calendar permissions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "502":
           description: Microsoft Graph returned an error
           content:
@@ -276,6 +364,33 @@ components:
       type: object
       required: [error]
       properties:
+        error:
+          type: string
+        code:
+          type: string
+    MicrosoftAuthStatus:
+      type: object
+      required: [mode, connected]
+      properties:
+        mode:
+          type: string
+          enum: [entra-app, entra-delegated, replit-connector, unconfigured]
+        connected:
+          type: boolean
+        user:
+          type: object
+          properties:
+            displayName:
+              type: string
+            email:
+              type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expiresAt:
+          type: string
+          format: date-time
         error:
           type: string
     Rep:
