@@ -27,6 +27,7 @@ import type {
   HealthStatus,
   HubspotContact,
   HubspotDeal,
+  MicrosoftAuthStatus,
   Rep,
   RepUpdate,
   ScheduleItem,
@@ -138,6 +139,232 @@ export function useHealthCheck<TData = Awaited<ReturnType<typeof healthCheck>>, 
 
 
 
+
+export const getGetMicrosoftAuthStatusUrl = () => {
+
+
+
+
+  return `/api/auth/microsoft/status`
+}
+
+/**
+ * @summary Check Microsoft / Outlook connection status
+ */
+export const getMicrosoftAuthStatus = async ( options?: RequestInit): Promise<MicrosoftAuthStatus> => {
+
+  return customFetch<MicrosoftAuthStatus>(getGetMicrosoftAuthStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetMicrosoftAuthStatusQueryKey = () => {
+    return [
+    `/api/auth/microsoft/status`
+    ] as const;
+    }
+
+
+export const getGetMicrosoftAuthStatusQueryOptions = <TData = Awaited<ReturnType<typeof getMicrosoftAuthStatus>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getMicrosoftAuthStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetMicrosoftAuthStatusQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMicrosoftAuthStatus>>> = ({ signal }) => getMicrosoftAuthStatus({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getMicrosoftAuthStatus>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetMicrosoftAuthStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getMicrosoftAuthStatus>>>
+export type GetMicrosoftAuthStatusQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Check Microsoft / Outlook connection status
+ */
+
+export function useGetMicrosoftAuthStatus<TData = Awaited<ReturnType<typeof getMicrosoftAuthStatus>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getMicrosoftAuthStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetMicrosoftAuthStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getStartMicrosoftLoginUrl = () => {
+
+
+
+
+  return `/api/auth/microsoft/login`
+}
+
+/**
+ * Redirects the browser to the Entra authorize URL. Only required when OUTLOOK_AUTH_MODE=delegated. App-only mode (the default when Entra credentials are present) does not need a user login.
+ * @summary Start Microsoft delegated sign-in
+ */
+export const startMicrosoftLogin = async ( options?: RequestInit): Promise<unknown> => {
+
+  return customFetch<unknown>(getStartMicrosoftLoginUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getStartMicrosoftLoginQueryKey = () => {
+    return [
+    `/api/auth/microsoft/login`
+    ] as const;
+    }
+
+
+export const getStartMicrosoftLoginQueryOptions = <TData = Awaited<ReturnType<typeof startMicrosoftLogin>>, TError = ErrorType<void | ErrorResponse>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof startMicrosoftLogin>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getStartMicrosoftLoginQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof startMicrosoftLogin>>> = ({ signal }) => startMicrosoftLogin({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof startMicrosoftLogin>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type StartMicrosoftLoginQueryResult = NonNullable<Awaited<ReturnType<typeof startMicrosoftLogin>>>
+export type StartMicrosoftLoginQueryError = ErrorType<void | ErrorResponse>
+
+
+/**
+ * @summary Start Microsoft delegated sign-in
+ */
+
+export function useStartMicrosoftLogin<TData = Awaited<ReturnType<typeof startMicrosoftLogin>>, TError = ErrorType<void | ErrorResponse>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof startMicrosoftLogin>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getStartMicrosoftLoginQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getLogoutMicrosoftUrl = () => {
+
+
+
+
+  return `/api/auth/microsoft/logout`
+}
+
+/**
+ * @summary Clear the delegated Microsoft session
+ */
+export const logoutMicrosoft = async ( options?: RequestInit): Promise<void> => {
+
+  return customFetch<void>(getLogoutMicrosoftUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getLogoutMicrosoftMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof logoutMicrosoft>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof logoutMicrosoft>>, TError,void, TContext> => {
+
+const mutationKey = ['logoutMicrosoft'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof logoutMicrosoft>>, void> = () => {
+
+
+          return  logoutMicrosoft(requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type LogoutMicrosoftMutationResult = NonNullable<Awaited<ReturnType<typeof logoutMicrosoft>>>
+
+    export type LogoutMicrosoftMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Clear the delegated Microsoft session
+ */
+export const useLogoutMicrosoft = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof logoutMicrosoft>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof logoutMicrosoft>>,
+        TError,
+        void,
+        TContext
+      > => {
+      return useMutation(getLogoutMicrosoftMutationOptions(options));
+    }
 
 export const getListRepsUrl = () => {
 

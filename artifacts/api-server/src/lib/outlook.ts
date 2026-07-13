@@ -1,14 +1,18 @@
 import { ReplitConnectors } from "@replit/connectors-sdk";
 import { logger } from "./logger";
 import { decodeSubject, encodeSubject, type SlotStatus } from "./slotStatus";
+import {
+  getGraphAccessToken,
+  getMicrosoftAuthMode,
+  graphErrorMessage,
+  MicrosoftAuthError,
+} from "./microsoft-auth";
 
 const connectors = new ReplitConnectors();
 
 // Graph has no native field for "the HubSpot meeting engagement this
 // booking is linked to", so we round-trip it as a singleValueExtendedProperty
 // on the event itself — same spirit as the [KM:xx] subject tag for status.
-// This keeps the mapping colocated with the source-of-truth event instead of
-// needing a separate database table, and it survives calendar reads/writes.
 const HUBSPOT_MEETING_PROPERTY_ID =
   "String {c4b40c58-0f0f-4c8e-9b1c-8f9d9e9f9a1c} Name HubspotMeetingId";
 const EXTENDED_PROPERTY_EXPAND = `singleValueExtendedProperties($filter=id eq '${HUBSPOT_MEETING_PROPERTY_ID}')`;
@@ -18,28 +22,67 @@ export class GraphError extends Error {
     message: string,
     public readonly status: number,
     public readonly body: unknown,
+    public readonly code?: "auth" | "permission" | "not_found" | "rate_limit" | "unknown",
   ) {
     super(message);
   }
 }
 
+function graphErrorCode(status: number, body: unknown): GraphError["code"] {
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  if (status === 401) return "auth";
+  if (status === 403 || text.includes("ErrorAccessDenied")) return "permission";
+  if (status === 404) return "not_found";
+  if (status === 429) return "rate_limit";
+  return "unknown";
+}
+
 async function graphRequest(path: string, init?: { method?: string; body?: unknown }) {
-  const response = await connectors.proxy("outlook", path, {
-    method: init?.method ?? "GET",
-    ...(init?.body !== undefined
-      ? {
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(init.body),
-        }
-      : {}),
-  });
+  const mode = getMicrosoftAuthMode();
+  const token = mode === "replit-connector" || mode === "unconfigured" ? null : await getGraphAccessToken();
+
+  let response: Response;
+  if (token) {
+    const url = `https://graph.microsoft.com${path.startsWith("/") ? path : `/${path}`}`;
+    response = await fetch(url, {
+      method: init?.method ?? "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+  } else if (mode === "replit-connector") {
+    response = await connectors.proxy("outlook", path, {
+      method: init?.method ?? "GET",
+      ...(init?.body !== undefined
+        ? {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(init.body),
+          }
+        : {}),
+    });
+  } else {
+    throw new MicrosoftAuthError(
+      "Outlook is not connected. Configure Microsoft Entra credentials or enable the Replit Outlook connector.",
+      "not_configured",
+      503,
+    );
+  }
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // keep raw text
+    }
     throw new GraphError(
-      `Microsoft Graph ${init?.method ?? "GET"} ${path} failed with ${response.status}`,
+      graphErrorMessage(response.status, body),
       response.status,
-      text,
+      body,
+      graphErrorCode(response.status, body),
     );
   }
 
@@ -59,20 +102,65 @@ export interface CalendarEvent {
   singleValueExtendedProperties?: { id: string; value: string }[] | null;
 }
 
+export interface ScheduleInformation {
+  scheduleId: string;
+  availabilityView?: string;
+  scheduleItems?: {
+    status: string;
+    start: { dateTime: string; timeZone: string };
+    end: { dateTime: string; timeZone: string };
+  }[];
+  error?: { message: string; responseCode: string };
+}
+
 export function extractHubspotMeetingId(event: CalendarEvent): string | null {
   const prop = event.singleValueExtendedProperties?.find((p) => p.id === HUBSPOT_MEETING_PROPERTY_ID);
   return prop?.value ?? null;
 }
 
 /**
+ * Microsoft Graph getSchedule — returns merged free/busy for one or more
+ * mailboxes in a single call. Useful for a quick availability refresh or
+ * conflict check; the /schedule route still uses calendarView because it
+ * needs full event subjects (KitchenMart status tags) and attendee lists.
+ */
+export async function getScheduleBatch(
+  repEmails: string[],
+  startIso: string,
+  endIso: string,
+  timeZone: string,
+): Promise<Record<string, ScheduleInformation>> {
+  if (repEmails.length === 0) return {};
+
+  const body = {
+    schedules: repEmails,
+    startTime: { dateTime: startIso, timeZone },
+    endTime: { dateTime: endIso, timeZone },
+    availabilityViewInterval: 30,
+  };
+
+  const result = (await graphRequest("/v1.0/me/calendar/getSchedule", {
+    method: "POST",
+    body,
+  })) as { value?: ScheduleInformation[] };
+
+  const byEmail: Record<string, ScheduleInformation> = {};
+  for (const item of result.value ?? []) {
+    byEmail[item.scheduleId] = item;
+    if (item.error) {
+      logger.warn(
+        { email: item.scheduleId, error: item.error },
+        "Graph getSchedule returned a per-mailbox error — likely missing delegate/full-access permission",
+      );
+    }
+  }
+  return byEmail;
+}
+
+/**
  * Fetch each rep's calendar events for the given range in a single Graph
- * $batch HTTP request (one round trip covering all reps, same spirit as
- * getSchedule). We use calendarView instead of raw getSchedule because
- * getSchedule only exposes generic free/busy/tentative/oof status — it
- * cannot carry KitchenMart's 9-state taxonomy (initial appointment, day
- * off, showroom, at vendor, etc). calendarView gives us the full event
- * (id, subject, attendees) so statuses can be decoded and bookings can be
- * edited/cancelled later.
+ * $batch HTTP request. calendarView gives us the full event (id, subject,
+ * attendees) so statuses can be decoded and bookings can be edited/cancelled.
  */
 export async function getCalendarViewBatch(
   repEmails: string[],
@@ -136,8 +224,6 @@ function toGraphEventBody(input: CreateOrUpdateEventInput) {
     start: { dateTime: input.startIso, timeZone: input.timeZone },
     end: { dateTime: input.endIso, timeZone: input.timeZone },
     location: input.location ? { displayName: input.location } : undefined,
-    // Only attach attendees when the dispatcher chose "Send" — otherwise
-    // this is a placeholder hold and Graph should not email anyone.
     attendees: input.notify
       ? (input.attendeeEmails ?? []).map((address) => ({
           emailAddress: { address },
@@ -172,12 +258,6 @@ export async function deleteCalendarEvent(repEmail: string, graphEventId: string
   );
 }
 
-// Stamps (or clears, when hubspotMeetingId is null) the linked HubSpot
-// meeting id onto the Graph event so a later edit of the same booking can
-// find and update the same HubSpot engagement instead of creating a
-// duplicate. Sent as its own PATCH (rather than folded into the full event
-// body) so callers can attach this after the HubSpot meeting is created,
-// once its real id is known.
 export async function setEventHubspotMeetingId(
   repEmail: string,
   graphEventId: string,

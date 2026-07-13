@@ -2,12 +2,14 @@ import { Router, type IRouter } from "express";
 import { inArray } from "drizzle-orm";
 import { db, repsTable, type Rep } from "@workspace/db";
 import { GetScheduleQueryParams, GetScheduleResponse } from "@workspace/api-zod";
-import { getCalendarViewBatch, GraphError, decodeSubject, extractHubspotMeetingId } from "../lib/outlook";
+import { getCalendarViewBatch, getScheduleBatch, GraphError, decodeSubject, extractHubspotMeetingId } from "../lib/outlook";
 import { encodeEventToken } from "../lib/slotStatus";
+import { MicrosoftAuthError } from "../lib/microsoft-auth";
 
 const router: IRouter = Router();
 
 const SLOT_MINUTES = 30;
+const DEFAULT_TIME_ZONE = "America/New_York";
 
 router.get("/schedule", async (req, res): Promise<void> => {
   const parsed = GetScheduleQueryParams.safeParse(req.query);
@@ -15,7 +17,8 @@ router.get("/schedule", async (req, res): Promise<void> => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
-  const { repIds, start, end } = parsed.data;
+  const { repIds, start, end, timeZone } = parsed.data;
+  const businessTimeZone = timeZone ?? DEFAULT_TIME_ZONE;
 
   const ids = repIds
     .split(",")
@@ -42,17 +45,33 @@ router.get("/schedule", async (req, res): Promise<void> => {
 
   let eventsByEmail: Record<string, Awaited<ReturnType<typeof getCalendarViewBatch>>[string]>;
   try {
+    // Warm getSchedule first — surfaces mailbox permission problems early and
+    // keeps the merged free/busy view fresh even though calendarView is what
+    // supplies the KitchenMart status tags we decode from event subjects.
+    await getScheduleBatch(
+      reps.map((r) => r.email),
+      startDate.toISOString(),
+      endDate.toISOString(),
+      businessTimeZone,
+    );
+
     eventsByEmail = await getCalendarViewBatch(
       reps.map((r) => r.email),
       startDate.toISOString(),
       endDate.toISOString(),
     );
   } catch (err) {
+    if (err instanceof MicrosoftAuthError) {
+      req.log.error({ err }, "Microsoft auth is not ready for Outlook availability");
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
     if (err instanceof GraphError) {
       req.log.error({ err }, "Failed to read Outlook availability from Microsoft Graph");
-      res.status(502).json({
-        error:
-          "Could not read Outlook availability. Confirm the connected Microsoft account has delegate/full-access permission on the reps' mailboxes.",
+      const status = err.code === "auth" ? 401 : err.code === "permission" ? 403 : 502;
+      res.status(status).json({
+        error: err.message,
+        code: err.code ?? "unknown",
       });
       return;
     }

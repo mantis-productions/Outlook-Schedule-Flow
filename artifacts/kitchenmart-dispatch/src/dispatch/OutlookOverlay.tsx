@@ -9,9 +9,12 @@ import {
   createEvent,
   deleteEvent,
   fetchHubspotDeals,
+  fetchMicrosoftAuthStatus,
   fetchReps,
   fetchSchedule,
+  logoutMicrosoft,
   searchHubspotContacts,
+  startMicrosoftLogin,
   updateEvent,
   updateRep,
   type ApiHubspotContact,
@@ -19,6 +22,7 @@ import {
   type ApiRep,
   type ApiScheduleItem,
   type ApiSlotStatus,
+  type MicrosoftAuthStatus,
 } from './api';
 
 // --- Types ---
@@ -892,6 +896,9 @@ export default function OutlookOverlay() {
   const [territoryFilter, setTerritoryFilter] = useState<string>('ALL');
   const [manageRepsOpen, setManageRepsOpen] = useState(false);
 
+  const [microsoftAuth, setMicrosoftAuth] = useState<MicrosoftAuthStatus | null>(null);
+  const [microsoftAuthLoading, setMicrosoftAuthLoading] = useState(true);
+
   const days = useMemo(() => {
     return Array.from({ length: 5 }, (_, i) => {
       const d = new Date(weekStart);
@@ -906,6 +913,22 @@ export default function OutlookOverlay() {
       .catch((err) => setRepsError(err instanceof ApiError ? err.message : 'Could not load the rep directory'));
   }, []);
 
+  const loadMicrosoftAuth = useCallback(() => {
+    setMicrosoftAuthLoading(true);
+    fetchMicrosoftAuthStatus()
+      .then(setMicrosoftAuth)
+      .catch(() => setMicrosoftAuth({
+        mode: 'unconfigured',
+        connected: false,
+        error: 'Could not check Microsoft connection status.',
+      }))
+      .finally(() => setMicrosoftAuthLoading(false));
+  }, []);
+
+  useEffect(() => {
+    loadMicrosoftAuth();
+  }, [loadMicrosoftAuth]);
+
   const loadSchedule = useCallback(() => {
     if (!reps || reps.length === 0) return;
     setScheduleLoading(true);
@@ -914,7 +937,19 @@ export default function OutlookOverlay() {
     const end = combineDateAndMinutes(days[days.length - 1], BUSINESS_END_MIN);
     fetchSchedule(reps.map(r => r.id), start, end)
       .then((res) => setSchedule(res.items))
-      .catch((err) => setScheduleError(err instanceof ApiError ? err.message : 'Could not load Outlook availability'))
+      .catch((err) => {
+        if (err instanceof ApiError) {
+          if (err.status === 401 || err.code === 'token_expired') {
+            setScheduleError('Microsoft sign-in required. Connect Outlook to load availability.');
+          } else if (err.status === 403 || err.code === 'permission' || err.code === 'consent_required') {
+            setScheduleError(err.message);
+          } else {
+            setScheduleError(err.message);
+          }
+        } else {
+          setScheduleError('Could not load Outlook availability');
+        }
+      })
       .finally(() => setScheduleLoading(false));
   }, [reps, days]);
 
@@ -1095,6 +1130,37 @@ export default function OutlookOverlay() {
           </div>
         </div>
         <div className="flex items-center gap-3">
+          {!microsoftAuthLoading && microsoftAuth && (
+            microsoftAuth.connected ? (
+              <div className="flex items-center gap-2 text-[11px] text-emerald-200/90 bg-emerald-950/40 border border-emerald-800/50 rounded-full px-2.5 py-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                <span>
+                  Outlook {microsoftAuth.mode === 'entra-delegated' && microsoftAuth.user?.email
+                    ? `• ${microsoftAuth.user.email}`
+                    : microsoftAuth.mode === 'entra-app'
+                      ? '• app connected'
+                      : '• connected'}
+                </span>
+                {microsoftAuth.mode === 'entra-delegated' && (
+                  <button
+                    onClick={() => logoutMicrosoft().then(loadMicrosoftAuth)}
+                    className="text-emerald-100/70 hover:text-white underline underline-offset-2"
+                  >
+                    Sign out
+                  </button>
+                )}
+              </div>
+            ) : microsoftAuth.mode === 'entra-delegated' ? (
+              <button
+                onClick={startMicrosoftLogin}
+                className="flex items-center gap-1.5 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded px-2.5 py-1 transition-colors"
+              >
+                <CalendarIcon size={13} /> Connect Microsoft
+              </button>
+            ) : microsoftAuth.mode === 'unconfigured' ? (
+              <span className="text-[11px] text-amber-200/80">Outlook not configured</span>
+            ) : null
+          )}
           <button onClick={loadSchedule} title="Refresh from Outlook" className="text-white/70 hover:text-white">
             <RefreshCw size={16} className={scheduleLoading ? 'animate-spin' : ''} />
           </button>
@@ -1117,9 +1183,35 @@ export default function OutlookOverlay() {
             <AlertTriangle size={13} /> {repsError}
           </div>
         )}
+        {!microsoftAuthLoading && microsoftAuth && !microsoftAuth.connected && microsoftAuth.error && (
+          <div className="bg-[#2a2208] border-b border-[#5c4a14] px-4 py-2 flex items-center justify-between gap-3 text-amber-200 text-xs shrink-0">
+            <div className="flex items-center gap-2">
+              <AlertTriangle size={13} />
+              <span>{microsoftAuth.error}</span>
+            </div>
+            {microsoftAuth.mode === 'entra-delegated' && (
+              <button
+                onClick={startMicrosoftLogin}
+                className="shrink-0 bg-[#005a9e] hover:bg-[#0a6db6] text-white text-[11px] font-semibold px-2.5 py-1 rounded"
+              >
+                Sign in with Microsoft
+              </button>
+            )}
+          </div>
+        )}
         {scheduleError && (
-          <div className="bg-[#3a1414] border-b border-[#5c1414] px-4 py-2 flex items-center gap-2 text-rose-300 text-xs shrink-0">
-            <AlertTriangle size={13} /> {scheduleError}
+          <div className="bg-[#3a1414] border-b border-[#5c1414] px-4 py-2 flex items-center justify-between gap-3 text-rose-300 text-xs shrink-0">
+            <div className="flex items-center gap-2">
+              <AlertTriangle size={13} /> {scheduleError}
+            </div>
+            {(scheduleError.includes('sign-in') || scheduleError.includes('permission') || scheduleError.includes('admin consent')) && microsoftAuth?.mode === 'entra-delegated' && (
+              <button
+                onClick={startMicrosoftLogin}
+                className="shrink-0 bg-[#005a9e] hover:bg-[#0a6db6] text-white text-[11px] font-semibold px-2.5 py-1 rounded"
+              >
+                Reconnect Microsoft
+              </button>
+            )}
           </div>
         )}
 

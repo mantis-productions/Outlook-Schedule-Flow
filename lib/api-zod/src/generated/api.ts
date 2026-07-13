@@ -18,6 +18,35 @@ export const HealthCheckResponse = zod.object({
 
 
 /**
+ * @summary Check Microsoft / Outlook connection status
+ */
+export const GetMicrosoftAuthStatusResponse = zod.object({
+  "mode": zod.enum(['entra-app', 'entra-delegated', 'replit-connector', 'unconfigured']),
+  "connected": zod.boolean(),
+  "user": zod.object({
+  "displayName": zod.string().optional(),
+  "email": zod.string().optional()
+}).optional(),
+  "scopes": zod.array(zod.string()).optional(),
+  "expiresAt": zod.coerce.date().optional(),
+  "error": zod.string().optional()
+})
+
+
+/**
+ * Redirects the browser to the Entra authorize URL. Only required when OUTLOOK_AUTH_MODE=delegated. App-only mode (the default when Entra credentials are present) does not need a user login.
+ * @summary Start Microsoft delegated sign-in
+ */
+export const StartMicrosoftLoginResponse = zod.void()
+
+
+/**
+ * @summary Clear the delegated Microsoft session
+ */
+export const LogoutMicrosoftResponse = zod.void()
+
+
+/**
  * @summary List field sales reps
  */
 export const ListRepsResponseItem = zod.object({

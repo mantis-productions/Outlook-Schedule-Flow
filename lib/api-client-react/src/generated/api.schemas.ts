@@ -11,6 +11,31 @@ export interface HealthStatus {
 
 export interface ErrorResponse {
   error: string;
+  code?: string;
+}
+
+export type MicrosoftAuthStatusMode = typeof MicrosoftAuthStatusMode[keyof typeof MicrosoftAuthStatusMode];
+
+
+export const MicrosoftAuthStatusMode = {
+  'entra-app': 'entra-app',
+  'entra-delegated': 'entra-delegated',
+  'replit-connector': 'replit-connector',
+  unconfigured: 'unconfigured',
+} as const;
+
+export type MicrosoftAuthStatusUser = {
+  displayName?: string;
+  email?: string;
+};
+
+export interface MicrosoftAuthStatus {
+  mode: MicrosoftAuthStatusMode;
+  connected: boolean;
+  user?: MicrosoftAuthStatusUser;
+  scopes?: string[];
+  expiresAt?: string;
+  error?: string;
 }
 
 export interface Rep {

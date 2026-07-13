@@ -11,6 +11,7 @@ import {
 } from "../lib/outlook";
 import { encodeEventToken, decodeEventToken, type SlotStatus } from "../lib/slotStatus";
 import { createMeeting, updateMeeting, setMeetingOutcome, HubspotError, type MeetingOutcome } from "../lib/hubspot";
+import { MicrosoftAuthError } from "../lib/microsoft-auth";
 
 const router: IRouter = Router();
 
@@ -157,12 +158,15 @@ router.post("/events", async (req, res): Promise<void> => {
       }),
     );
   } catch (err) {
+    if (err instanceof MicrosoftAuthError) {
+      req.log.error({ err }, "Microsoft auth is not ready for Outlook event creation");
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
     if (err instanceof GraphError) {
       req.log.error({ err }, "Failed to create Outlook event");
-      res.status(502).json({
-        error:
-          "Could not create the Outlook event. Confirm the connected Microsoft account has delegate/full-access permission on this rep's mailbox.",
-      });
+      const status = err.code === "auth" ? 401 : err.code === "permission" ? 403 : 502;
+      res.status(status).json({ error: err.message, code: err.code ?? "unknown" });
       return;
     }
     throw err;
@@ -289,9 +293,15 @@ router.patch("/events/:eventId", async (req, res): Promise<void> => {
       }),
     );
   } catch (err) {
+    if (err instanceof MicrosoftAuthError) {
+      req.log.error({ err }, "Microsoft auth is not ready for Outlook event update");
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
     if (err instanceof GraphError) {
       req.log.error({ err }, "Failed to update Outlook event");
-      res.status(502).json({ error: "Could not update the Outlook event." });
+      const status = err.code === "auth" ? 401 : err.code === "permission" ? 403 : 502;
+      res.status(status).json({ error: err.message, code: err.code ?? "unknown" });
       return;
     }
     throw err;
@@ -332,9 +342,15 @@ router.delete("/events/:eventId", async (req, res): Promise<void> => {
     }
     res.sendStatus(204);
   } catch (err) {
+    if (err instanceof MicrosoftAuthError) {
+      req.log.error({ err }, "Microsoft auth is not ready for Outlook event deletion");
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
     if (err instanceof GraphError) {
       req.log.error({ err }, "Failed to delete Outlook event");
-      res.status(502).json({ error: "Could not cancel the Outlook event." });
+      const status = err.code === "auth" ? 401 : err.code === "permission" ? 403 : 502;
+      res.status(status).json({ error: err.message, code: err.code ?? "unknown" });
       return;
     }
     throw err;
