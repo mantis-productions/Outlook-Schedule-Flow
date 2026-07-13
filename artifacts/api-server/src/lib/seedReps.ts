@@ -1,11 +1,13 @@
 import { db, repsTable } from "@workspace/db";
 import { logger } from "./logger";
 
-// Placeholder KitchenMart directory. The email column is what real Graph
-// calls key off of — once the KitchenMart M365 admin gives us the real
-// UPNs (and grants the connected scheduling mailbox delegate/full-access
-// permission on each), update these rows (or add an admin edit UI) so
-// availability reads and event creation hit the right mailboxes.
+// Placeholder KitchenMart directory used only to seed a brand-new,
+// empty database. The email column is what real Graph calls key off of
+// — once the KitchenMart M365 admin gives us the real UPNs (and grants
+// the connected scheduling mailbox delegate/full-access permission on
+// each), fix these rows via the "Manage Reps" admin panel in the
+// dispatcher calendar (PATCH /reps/:repId) rather than editing this file
+// and redeploying.
 const SEED_REPS: { name: string; email: string; territory: string; zipPrefix: string }[] = [
   { name: "Mike R.", email: "mike.reyes@kitchenmart.com", territory: "NWD", zipPrefix: "331" },
   { name: "Sarah L.", email: "sarah.lin@kitchenmart.com", territory: "SWD", zipPrefix: "332" },

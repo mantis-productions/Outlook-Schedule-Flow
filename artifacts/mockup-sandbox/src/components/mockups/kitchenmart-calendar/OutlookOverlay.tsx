@@ -13,6 +13,7 @@ import {
   fetchSchedule,
   searchHubspotContacts,
   updateEvent,
+  updateRep,
   type ApiHubspotContact,
   type ApiHubspotDeal,
   type ApiRep,
@@ -696,6 +697,182 @@ function InviteModal({
 
 // --- Main component ---
 
+// Admin panel for fixing a rep's directory info — most importantly their
+// real Microsoft 365 email/UPN — without a code change or redeploy.
+// Availability reads and event creation immediately start using the new
+// email on the very next request, since routes always look the rep row
+// up fresh from the database.
+interface RepEditState {
+  name: string;
+  email: string;
+  territory: string;
+  zipPrefix: string;
+}
+
+function ManageRepsPanel({
+  reps,
+  onClose,
+  onSaved,
+}: {
+  reps: Rep[];
+  onClose: () => void;
+  onSaved: (updated: Rep) => void;
+}) {
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [draft, setDraft] = useState<RepEditState | null>(null);
+  const [savingId, setSavingId] = useState<number | null>(null);
+  const [rowError, setRowError] = useState<string | null>(null);
+
+  const startEdit = (rep: Rep) => {
+    setEditingId(rep.id);
+    setDraft({ name: rep.name, email: rep.email, territory: rep.territory, zipPrefix: rep.zipPrefix });
+    setRowError(null);
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setDraft(null);
+    setRowError(null);
+  };
+
+  const save = async (repId: number) => {
+    if (!draft) return;
+    setSavingId(repId);
+    setRowError(null);
+    try {
+      const updated = await updateRep(repId, {
+        name: draft.name.trim(),
+        email: draft.email.trim(),
+        territory: draft.territory.trim(),
+        zipPrefix: draft.zipPrefix.trim(),
+      });
+      onSaved(updated);
+      setEditingId(null);
+      setDraft(null);
+    } catch (err) {
+      setRowError(err instanceof ApiError ? err.message : 'Could not save this rep.');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4" onMouseDown={onClose}>
+      <div
+        className="bg-[#151e2b] border border-[#2a3441] rounded-lg shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-5 py-3 border-b border-[#2a3441] shrink-0">
+          <div className="flex items-center gap-2 text-white font-semibold">
+            <Users size={16} /> Manage Reps
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-white p-1">
+            <X size={16} />
+          </button>
+        </div>
+
+        <p className="px-5 pt-3 text-xs text-slate-400">
+          Fix a rep's real Microsoft 365 sign-in email (UPN) here — changes apply immediately to Outlook availability and new bookings, no redeploy needed.
+        </p>
+
+        <div className="flex-1 overflow-y-auto px-5 py-3">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-[10px] uppercase tracking-wider text-slate-500 border-b border-[#2a3441]">
+                <th className="py-2 pr-2 font-bold">Name</th>
+                <th className="py-2 pr-2 font-bold">Email / UPN</th>
+                <th className="py-2 pr-2 font-bold">Territory</th>
+                <th className="py-2 pr-2 font-bold">Zip Prefix</th>
+                <th className="py-2 pr-2 font-bold text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {reps.map((rep) => {
+                const isEditing = editingId === rep.id;
+                const isSaving = savingId === rep.id;
+                return (
+                  <tr key={rep.id} className="border-b border-[#1a2333]">
+                    {isEditing && draft ? (
+                      <>
+                        <td className="py-1.5 pr-2">
+                          <input
+                            value={draft.name}
+                            onChange={(e) => setDraft((d) => (d ? { ...d, name: e.target.value } : d))}
+                            className="w-full bg-[#0f1722] border border-[#2a3441] rounded px-2 py-1 text-white text-xs focus:outline-none focus:border-[#38bdf8]"
+                          />
+                        </td>
+                        <td className="py-1.5 pr-2">
+                          <input
+                            value={draft.email}
+                            onChange={(e) => setDraft((d) => (d ? { ...d, email: e.target.value } : d))}
+                            placeholder="name@kitchenmart.com"
+                            className="w-full bg-[#0f1722] border border-[#2a3441] rounded px-2 py-1 text-white text-xs font-mono focus:outline-none focus:border-[#38bdf8]"
+                          />
+                        </td>
+                        <td className="py-1.5 pr-2">
+                          <input
+                            value={draft.territory}
+                            onChange={(e) => setDraft((d) => (d ? { ...d, territory: e.target.value } : d))}
+                            className="w-20 bg-[#0f1722] border border-[#2a3441] rounded px-2 py-1 text-white text-xs focus:outline-none focus:border-[#38bdf8]"
+                          />
+                        </td>
+                        <td className="py-1.5 pr-2">
+                          <input
+                            value={draft.zipPrefix}
+                            onChange={(e) => setDraft((d) => (d ? { ...d, zipPrefix: e.target.value } : d))}
+                            className="w-16 bg-[#0f1722] border border-[#2a3441] rounded px-2 py-1 text-white text-xs font-mono focus:outline-none focus:border-[#38bdf8]"
+                          />
+                        </td>
+                        <td className="py-1.5 pr-2 text-right whitespace-nowrap">
+                          <button
+                            onClick={() => save(rep.id)}
+                            disabled={isSaving}
+                            className="inline-flex items-center gap-1 bg-[#38bdf8] hover:bg-[#0ea5e9] disabled:opacity-50 text-[#0f172a] text-xs font-semibold px-2.5 py-1 rounded mr-1.5"
+                          >
+                            {isSaving ? <Loader2 size={11} className="animate-spin" /> : <Save size={11} />}
+                            Save
+                          </button>
+                          <button
+                            onClick={cancelEdit}
+                            disabled={isSaving}
+                            className="text-slate-400 hover:text-white text-xs font-semibold px-2 py-1"
+                          >
+                            Cancel
+                          </button>
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="py-2 pr-2 text-slate-200">{rep.name}</td>
+                        <td className="py-2 pr-2 text-slate-300 font-mono text-xs">{rep.email}</td>
+                        <td className="py-2 pr-2 text-slate-400 font-mono text-xs">{rep.territory}</td>
+                        <td className="py-2 pr-2 text-slate-400 font-mono text-xs">{rep.zipPrefix}</td>
+                        <td className="py-2 pr-2 text-right">
+                          <button
+                            onClick={() => startEdit(rep)}
+                            className="text-[#38bdf8] hover:text-white text-xs font-semibold px-2 py-1"
+                          >
+                            Edit
+                          </button>
+                        </td>
+                      </>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {rowError && (
+            <p className="mt-2 text-[11px] text-rose-400 flex items-center gap-1.5">
+              <AlertTriangle size={11} /> {rowError}
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function OutlookOverlay() {
   const [activeTab, setActiveTab] = useState<'master' | number>('master');
   const [weekStart, setWeekStart] = useState<Date>(() => getMonday(new Date()));
@@ -713,6 +890,7 @@ export default function OutlookOverlay() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [territoryFilter, setTerritoryFilter] = useState<string>('ALL');
+  const [manageRepsOpen, setManageRepsOpen] = useState(false);
 
   const days = useMemo(() => {
     return Array.from({ length: 5 }, (_, i) => {
@@ -921,7 +1099,13 @@ export default function OutlookOverlay() {
             <RefreshCw size={16} className={scheduleLoading ? 'animate-spin' : ''} />
           </button>
           <Mail size={16} className="text-white/70 hover:text-white cursor-pointer" />
-          <Users size={16} className="text-white/70 hover:text-white cursor-pointer" />
+          <button
+            onClick={() => setManageRepsOpen(true)}
+            title="Manage rep directory (name, email/UPN, territory, zip)"
+            className="text-white/70 hover:text-white"
+          >
+            <Users size={16} />
+          </button>
         </div>
       </div>
 
@@ -1165,6 +1349,18 @@ export default function OutlookOverlay() {
           onDelete={() => handleDeleteModal(modalSlot)}
           saving={saving}
           saveError={saveError}
+        />
+      )}
+
+      {/* Admin panel: fix a rep's directory info (esp. email/UPN) live */}
+      {manageRepsOpen && reps && (
+        <ManageRepsPanel
+          reps={reps}
+          onClose={() => setManageRepsOpen(false)}
+          onSaved={(updatedRep) => {
+            setReps((prev) => (prev ? prev.map((r) => (r.id === updatedRep.id ? updatedRep : r)) : prev));
+            loadSchedule();
+          }}
         />
       )}
     </div>

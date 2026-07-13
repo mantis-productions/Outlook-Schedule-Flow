@@ -31,6 +31,36 @@ export const ListRepsResponse = zod.array(ListRepsResponseItem)
 
 
 /**
+ * Lets an admin fix a rep's real name, territory, zip prefix, or Microsoft 365 email/UPN without a code deploy. The email is what Graph/Outlook availability reads and event creation key off of, so changes here take effect on the next request.
+ * @summary Edit a rep's directory info (e.g. correct their email/UPN)
+ */
+export const UpdateRepParams = zod.object({
+  "repId": zod.coerce.number()
+})
+
+
+
+
+
+
+
+export const UpdateRepBody = zod.object({
+  "name": zod.string().min(1),
+  "email": zod.string().min(1),
+  "territory": zod.string().min(1),
+  "zipPrefix": zod.string().min(1)
+})
+
+export const UpdateRepResponse = zod.object({
+  "id": zod.number(),
+  "name": zod.string(),
+  "email": zod.string(),
+  "territory": zod.string(),
+  "zipPrefix": zod.string()
+})
+
+
+/**
  * Reads real Outlook calendar data for the requested reps via Microsoft Graph and returns a 30-minute-resolution slot grid. Free business-hour slots come back as status "open"; slots with a calendar event come back with that event's KitchenMart status, title, and identifiers.
  * @summary Get rep availability for a date range
  */

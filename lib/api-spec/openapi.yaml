@@ -44,6 +44,47 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/Rep"
+  /reps/{repId}:
+    patch:
+      operationId: updateRep
+      tags: [reps]
+      summary: Edit a rep's directory info (e.g. correct their email/UPN)
+      description: >
+        Lets an admin fix a rep's real name, territory, zip prefix, or
+        Microsoft 365 email/UPN without a code deploy. The email is what
+        Graph/Outlook availability reads and event creation key off of, so
+        changes here take effect on the next request.
+      parameters:
+        - name: repId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RepUpdate"
+      responses:
+        "200":
+          description: Updated rep
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rep"
+        "400":
+          description: Invalid input, or the email is already used by another rep
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Rep not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /schedule:
     get:
       operationId: getSchedule
@@ -251,6 +292,22 @@ components:
           type: string
         zipPrefix:
           type: string
+    RepUpdate:
+      type: object
+      required: [name, email, territory, zipPrefix]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        email:
+          type: string
+          minLength: 1
+        territory:
+          type: string
+          minLength: 1
+        zipPrefix:
+          type: string
+          minLength: 1
     SlotStatus:
       type: string
       description: KitchenMart-specific appointment status (never "empty" — that's the client's absence-of-data state)

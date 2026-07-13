@@ -21,6 +21,17 @@ export interface Rep {
   zipPrefix: string;
 }
 
+export interface RepUpdate {
+  /** @minLength 1 */
+  name: string;
+  /** @minLength 1 */
+  email: string;
+  /** @minLength 1 */
+  territory: string;
+  /** @minLength 1 */
+  zipPrefix: string;
+}
+
 /**
  * KitchenMart-specific appointment status (never "empty" — that's the client's absence-of-data state)
  */

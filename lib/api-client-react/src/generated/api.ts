@@ -28,6 +28,7 @@ import type {
   HubspotContact,
   HubspotDeal,
   Rep,
+  RepUpdate,
   ScheduleItem,
   ScheduleResponse,
   SearchHubspotContactsParams
@@ -214,6 +215,79 @@ export function useListReps<TData = Awaited<ReturnType<typeof listReps>>, TError
 
 
 
+
+export const getUpdateRepUrl = (repId: number,) => {
+
+
+
+
+  return `/api/reps/${repId}`
+}
+
+/**
+ * Lets an admin fix a rep's real name, territory, zip prefix, or Microsoft 365 email/UPN without a code deploy. The email is what Graph/Outlook availability reads and event creation key off of, so changes here take effect on the next request.
+ * @summary Edit a rep's directory info (e.g. correct their email/UPN)
+ */
+export const updateRep = async (repId: number,
+    repUpdate: RepUpdate, options?: RequestInit): Promise<Rep> => {
+
+  return customFetch<Rep>(getUpdateRepUrl(repId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(repUpdate)
+  }
+);}
+
+
+
+
+
+export const getUpdateRepMutationOptions = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateRep>>, TError,{repId: number;data: BodyType<RepUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateRep>>, TError,{repId: number;data: BodyType<RepUpdate>}, TContext> => {
+
+const mutationKey = ['updateRep'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateRep>>, {repId: number;data: BodyType<RepUpdate>}> = (props) => {
+          const {repId,data} = props ?? {};
+
+          return  updateRep(repId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateRepMutationResult = NonNullable<Awaited<ReturnType<typeof updateRep>>>
+    export type UpdateRepMutationBody = BodyType<RepUpdate>
+    export type UpdateRepMutationError = ErrorType<ErrorResponse>
+
+    /**
+ * @summary Edit a rep's directory info (e.g. correct their email/UPN)
+ */
+export const useUpdateRep = <TError = ErrorType<ErrorResponse>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateRep>>, TError,{repId: number;data: BodyType<RepUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateRep>>,
+        TError,
+        {repId: number;data: BodyType<RepUpdate>},
+        TContext
+      > => {
+      return useMutation(getUpdateRepMutationOptions(options));
+    }
 
 export const getGetScheduleUrl = (params: GetScheduleParams,) => {
   const normalizedParams = new URLSearchParams();

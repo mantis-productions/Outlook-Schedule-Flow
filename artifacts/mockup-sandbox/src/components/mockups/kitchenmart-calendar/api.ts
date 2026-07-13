@@ -97,6 +97,20 @@ export function fetchReps(): Promise<ApiRep[]> {
   return request<ApiRep[]>("/reps");
 }
 
+export interface RepUpdatePayload {
+  name: string;
+  email: string;
+  territory: string;
+  zipPrefix: string;
+}
+
+export function updateRep(repId: number, payload: RepUpdatePayload): Promise<ApiRep> {
+  return request<ApiRep>(`/reps/${encodeURIComponent(repId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function fetchSchedule(repIds: number[], start: Date, end: Date): Promise<{ items: ApiScheduleItem[] }> {
   const params = new URLSearchParams({
     repIds: repIds.join(","),

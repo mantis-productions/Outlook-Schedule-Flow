@@ -14,6 +14,7 @@ export * from './healthStatus';
 export * from './hubspotContact';
 export * from './hubspotDeal';
 export * from './rep';
+export * from './repUpdate';
 export * from './scheduleItem';
 export * from './scheduleResponse';
 export * from './searchHubspotContactsParams';
