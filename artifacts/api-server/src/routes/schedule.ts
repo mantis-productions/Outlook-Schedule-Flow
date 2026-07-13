@@ -2,7 +2,7 @@ import { Router, type IRouter } from "express";
 import { inArray } from "drizzle-orm";
 import { db, repsTable, type Rep } from "@workspace/db";
 import { GetScheduleQueryParams, GetScheduleResponse } from "@workspace/api-zod";
-import { getCalendarViewBatch, GraphError, decodeSubject } from "../lib/outlook";
+import { getCalendarViewBatch, GraphError, decodeSubject, extractHubspotMeetingId } from "../lib/outlook";
 import { encodeEventToken } from "../lib/slotStatus";
 
 const router: IRouter = Router();
@@ -93,7 +93,7 @@ router.get("/schedule", async (req, res): Promise<void> => {
       const evStart = new Date(toUtcIso(ev.start.dateTime));
       const evEnd = new Date(toUtcIso(ev.end.dateTime));
       const { status, title } = decodeSubject(ev.subject);
-      const token = encodeEventToken(rep.id, ev.id);
+      const token = encodeEventToken(rep.id, ev.id, extractHubspotMeetingId(ev));
 
       slotStarts.forEach((slotStart, i) => {
         const slotEnd = new Date(slotStart.getTime() + SLOT_MINUTES * 60_000);

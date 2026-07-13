@@ -58,13 +58,17 @@ export function decodeSubject(subject: string | null | undefined): {
 // underlying Graph event id, so PATCH/DELETE /events/:eventId can be a
 // single path param (mixing path + query params on the same operation
 // trips up the OpenAPI codegen — see lib/api-spec/openapi.yaml).
-export function encodeEventToken(repId: number, graphEventId: string): string {
-  const json = JSON.stringify({ r: repId, g: graphEventId });
+export function encodeEventToken(repId: number, graphEventId: string, hubspotMeetingId: string | null = null): string {
+  const json = JSON.stringify({ r: repId, g: graphEventId, h: hubspotMeetingId });
   return Buffer.from(json, "utf8").toString("base64url");
 }
 
-export function decodeEventToken(token: string): { repId: number; graphEventId: string } {
+export function decodeEventToken(token: string): {
+  repId: number;
+  graphEventId: string;
+  hubspotMeetingId: string | null;
+} {
   const json = Buffer.from(token, "base64url").toString("utf8");
-  const parsed = JSON.parse(json) as { r: number; g: string };
-  return { repId: parsed.r, graphEventId: parsed.g };
+  const parsed = JSON.parse(json) as { r: number; g: string; h?: string | null };
+  return { repId: parsed.r, graphEventId: parsed.g, hubspotMeetingId: parsed.h ?? null };
 }

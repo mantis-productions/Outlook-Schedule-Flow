@@ -93,6 +93,85 @@ interface DealBatchReadResult {
   }[];
 }
 
+// HubSpot's "appointments" object (0-421) is gated behind a scope that
+// isn't grantable to public API apps — writes return 403 MISSING_SCOPES.
+// "meetings" is the standard, fully-writable HubSpot engagement object for
+// this: it shows on the contact/deal timeline with start/end time, title,
+// and outcome, exactly like the appointments object would.
+export type MeetingOutcome = "SCHEDULED" | "COMPLETED" | "RESCHEDULED" | "NO_SHOW" | "CANCELED";
+
+export interface MeetingFields {
+  title: string;
+  startIso: string;
+  endIso: string;
+  location?: string;
+  notes?: string;
+  outcome: MeetingOutcome;
+  contactId?: string;
+  dealId?: string;
+}
+
+interface MeetingObjectResult {
+  id: string;
+}
+
+function meetingProperties(fields: MeetingFields) {
+  return {
+    hs_meeting_title: fields.title,
+    hs_timestamp: fields.startIso,
+    hs_meeting_start_time: fields.startIso,
+    hs_meeting_end_time: fields.endIso,
+    hs_meeting_location: fields.location ?? "",
+    hs_meeting_body: fields.notes ?? "",
+    hs_meeting_outcome: fields.outcome,
+  };
+}
+
+async function associateMeetingDefault(meetingId: string, toObjectType: "contacts" | "deals", toObjectId: string) {
+  await hubspotRequest(
+    `/crm/v4/objects/meetings/${encodeURIComponent(meetingId)}/associations/default/${toObjectType}/${encodeURIComponent(
+      toObjectId,
+    )}`,
+    { method: "PUT" },
+  );
+}
+
+/** Creates a HubSpot meeting engagement and associates it with the given contact/deal. */
+export async function createMeeting(fields: MeetingFields): Promise<string> {
+  const created = (await hubspotRequest("/crm/v3/objects/meetings", {
+    method: "POST",
+    body: { properties: meetingProperties(fields) },
+  })) as MeetingObjectResult;
+
+  if (fields.contactId) await associateMeetingDefault(created.id, "contacts", fields.contactId);
+  if (fields.dealId) await associateMeetingDefault(created.id, "deals", fields.dealId);
+
+  return created.id;
+}
+
+/**
+ * Updates an existing HubSpot meeting's fields and (re-)associates it with
+ * the given contact/deal. Associating is idempotent — PUTting the same
+ * default association twice is a no-op — so this is safe to call even when
+ * the contact/deal on the booking didn't change.
+ */
+export async function updateMeeting(meetingId: string, fields: MeetingFields): Promise<void> {
+  await hubspotRequest(`/crm/v3/objects/meetings/${encodeURIComponent(meetingId)}`, {
+    method: "PATCH",
+    body: { properties: meetingProperties(fields) },
+  });
+
+  if (fields.contactId) await associateMeetingDefault(meetingId, "contacts", fields.contactId);
+  if (fields.dealId) await associateMeetingDefault(meetingId, "deals", fields.dealId);
+}
+
+export async function setMeetingOutcome(meetingId: string, outcome: MeetingOutcome): Promise<void> {
+  await hubspotRequest(`/crm/v3/objects/meetings/${encodeURIComponent(meetingId)}`, {
+    method: "PATCH",
+    body: { properties: { hs_meeting_outcome: outcome } },
+  });
+}
+
 export async function listContactDeals(contactId: string): Promise<HubspotDeal[]> {
   const associations = (await hubspotRequest(
     `/crm/v4/objects/contacts/${encodeURIComponent(contactId)}/associations/deals`,

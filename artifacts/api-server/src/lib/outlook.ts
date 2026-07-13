@@ -4,6 +4,15 @@ import { decodeSubject, encodeSubject, type SlotStatus } from "./slotStatus";
 
 const connectors = new ReplitConnectors();
 
+// Graph has no native field for "the HubSpot meeting engagement this
+// booking is linked to", so we round-trip it as a singleValueExtendedProperty
+// on the event itself — same spirit as the [KM:xx] subject tag for status.
+// This keeps the mapping colocated with the source-of-truth event instead of
+// needing a separate database table, and it survives calendar reads/writes.
+const HUBSPOT_MEETING_PROPERTY_ID =
+  "String {c4b40c58-0f0f-4c8e-9b1c-8f9d9e9f9a1c} Name HubspotMeetingId";
+const EXTENDED_PROPERTY_EXPAND = `singleValueExtendedProperties($filter=id eq '${HUBSPOT_MEETING_PROPERTY_ID}')`;
+
 export class GraphError extends Error {
   constructor(
     message: string,
@@ -47,6 +56,12 @@ export interface CalendarEvent {
   bodyPreview?: string;
   isCancelled?: boolean;
   attendees?: { emailAddress: { address: string; name?: string } }[];
+  singleValueExtendedProperties?: { id: string; value: string }[] | null;
+}
+
+export function extractHubspotMeetingId(event: CalendarEvent): string | null {
+  const prop = event.singleValueExtendedProperties?.find((p) => p.id === HUBSPOT_MEETING_PROPERTY_ID);
+  return prop?.value ?? null;
 }
 
 /**
@@ -75,7 +90,9 @@ export async function getCalendarViewBatch(
     method: "GET",
     url: `/users/${encodeURIComponent(email)}/calendarView?startDateTime=${encodeURIComponent(
       startIso,
-    )}&endDateTime=${encodeURIComponent(endIso)}&$select=${select}&$top=200`,
+    )}&endDateTime=${encodeURIComponent(endIso)}&$select=${select}&$expand=${encodeURIComponent(
+      EXTENDED_PROPERTY_EXPAND,
+    )}&$top=200`,
   }));
 
   const result = (await graphRequest("/v1.0/$batch", {
@@ -153,6 +170,34 @@ export async function deleteCalendarEvent(repEmail: string, graphEventId: string
     `/v1.0/users/${encodeURIComponent(repEmail)}/events/${encodeURIComponent(graphEventId)}`,
     { method: "DELETE" },
   );
+}
+
+// Stamps (or clears, when hubspotMeetingId is null) the linked HubSpot
+// meeting id onto the Graph event so a later edit of the same booking can
+// find and update the same HubSpot engagement instead of creating a
+// duplicate. Sent as its own PATCH (rather than folded into the full event
+// body) so callers can attach this after the HubSpot meeting is created,
+// once its real id is known.
+export async function setEventHubspotMeetingId(
+  repEmail: string,
+  graphEventId: string,
+  hubspotMeetingId: string,
+): Promise<void> {
+  await graphRequest(`/v1.0/users/${encodeURIComponent(repEmail)}/events/${encodeURIComponent(graphEventId)}`, {
+    method: "PATCH",
+    body: {
+      singleValueExtendedProperties: [{ id: HUBSPOT_MEETING_PROPERTY_ID, value: hubspotMeetingId }],
+    },
+  });
+}
+
+export async function getEventHubspotMeetingId(repEmail: string, graphEventId: string): Promise<string | null> {
+  const ev = (await graphRequest(
+    `/v1.0/users/${encodeURIComponent(repEmail)}/events/${encodeURIComponent(
+      graphEventId,
+    )}?$select=id&$expand=${encodeURIComponent(EXTENDED_PROPERTY_EXPAND)}`,
+  )) as CalendarEvent;
+  return extractHubspotMeetingId(ev);
 }
 
 export { decodeSubject };
