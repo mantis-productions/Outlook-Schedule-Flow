@@ -1,0 +1,27 @@
+kind = "web"
+previewPath = "/"
+title = "KitchenMart Dispatch"
+version = "1.0.0"
+id = "artifacts/kitchenmart-dispatch"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 23919
+
+[services.development]
+run = "pnpm --filter @workspace/kitchenmart-dispatch run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/kitchenmart-dispatch", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/kitchenmart-dispatch/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "23919"
+BASE_PATH = "/"
